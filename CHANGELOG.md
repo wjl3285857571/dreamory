@@ -1,0 +1,24 @@
+# 变更日志
+
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
+[语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [0.1.0] - 2026-12-02
+
+### 新增
+
+- `core/`：宿主无关的记忆核心（纯标准库、零外部依赖、零 Hermes 依赖）——
+  逐轮原文捕获（`storage`）、跨会话记事（`journal`）、综合稿逐轮递送（`delivery`）、
+  醒时原文检索（`search`）、记忆强度账（`strength`）、做梦流水线（`dream`）、对账（`reconcile`）。
+- `adapters/hermes/`：Hermes `MemoryProvider` 薄适配层（宿主原生档，能力最完整）。
+- `adapters/mcp/`：MCP 适配层，把五个核心能力暴露为 MCP 工具 / 资源，一条命令拉起。
+- `adapters/hooks/`：hooks 适配层（首发 Claude Code `SessionStart` / `Stop`），一键安装 / 卸载。
+- `plugin/`：向后兼容薄垫片（`plugin.X is core.X`）。
+- 标准文件：README、核心 API、架构说明、贡献指南、安全策略、CI（多 Python 版本）。
+
+### 首个公开版说明
+
+- 私有同步层（双机同步脚本）**不进公开包**：wheel 只打 `core` + `adapters`，sdist 白名单
+  只含 `core` / `adapters` / `examples` / `docs/CORE_API.md`。
+- 历史任务书与内部报告不随公开仓库分发。
+- 仓库内零真实路径、零个人内容、零凭证。

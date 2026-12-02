@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # GitHub Actions：CI 用到的 actions（checkout / setup-python 等）
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+
+  # Python：core/ 零运行时依赖，这里主要覆盖测试/构建工具（pytest、hatchling）
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "monthly"

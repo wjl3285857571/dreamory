@@ -1,0 +1,1919 @@
+"""Dreaming pipeline (phase 5): deterministic prep + commit around one dream session.
+
+Contract (docs/TASK-phase5.md):
+- ``dream_prep(date)`` — merge, sort by time, source-mark and dedupe all raw
+  sessions of ``date`` into ``dreaming/dream_input/<date>.md`` with a coverage
+  manifest that reconciles against the raw files; empty days produce an empty
+  package marked as such. Also backfills the phase-4 ``session_end`` gap (a
+  raw ``session_end`` present for the target date but missing its mechanical
+  journal entry gets one, turn count taken from raw; idempotent via the journal
+  check). Excludes dream
+  sessions (``dream-night-<date>``) via ``dreaming/dream_sessions.json``.
+- ``dream_commit(date)`` — validate staged products and move them into the official
+  ``dreams/`` tree. Whitelist-only paths; a full submission has diary / repair /
+  SYNTHESIS, while an incremental submission has diary / repair / changes.json.
+  Incremental changes are applied to the current SYNTHESIS and the whole result is
+  checked (48KB / index-to-body correspondence / protected-entry integrity); a full
+  submission remains the deep-dream channel. Both modes keep staging untouched on
+  rejection and return ``{"ok": false, "errors": [...]}`` + dev.log. Repair changes
+  still allow only legal transitions (add / count+1 / annotated recount / nominate /
+  relapse after nomination — close, deletion, or an unannotated count jump rejects).
+
+Phase 6c (双机互通, docs/TASK-phase6c-A.md), all on top of the two above:
+- ``commit_chapter(date)`` — chapter mode: validate only the staged
+  ``chapter.md`` (whitelist / ≤4KB / first line a title with date + machine
+  name) and move it into ``dreams/chapters/<date>-<machine>.md``; never touches
+  repair or SYNTHESIS.
+- ``dream_consolidate(date)`` — beta-only收口 prep: both machines' chapters of
+  ``date`` (a missing one is recorded in the manifest, not fatal), skipping
+  chapters already listed in ``dreams/chapters/consolidated.json``; renders
+  ``dream_input/<date>-consolidate.md`` plus ``chapters/manifest-<date>.json``.
+  A successful ``dream_commit`` then folds the manifest's chapters into
+  ``consolidated.json`` (a failed commit marks nothing).
+
+Dream-session pollution (主对话补充设计, docs/TASK-phase5.md §四): dream sessions
+are ``-z`` too, so their raw turns would pollute the next day's prep. The
+``dream-night-<date>`` name → session_id mapping is resolved by the Hermes
+adapter (``adapters/hermes/session_map.py``) into ``dreaming/dream_sessions.json``;
+``dream_prep`` accepts the mapping directly (``dream_session_map``) and otherwise
+reads it read-only from that file, excluding every session_id in it. core/ never
+opens the host session database (that query lives in the adapter).
+
+No threads; pure file work on the caller's thread. Failures of the *provider*
+contract never apply here — prep/commit are operator-facing tools and return
+structured results instead of raising.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+from . import config
+from . import reconcile
+from .journal import FORMAT_VERSION, Journal, PEER_JOURNAL_FILENAME, display_ts
+from .strength import (StrengthLedger, demote_threshold, half_life_days,
+                       promote_cross_day_threshold, promote_cross_session_threshold,
+                       promote_use_count_threshold, promotion_candidates, red_line_patterns)
+
+DREAM_INPUT_DIRNAME = "dream_input"
+STAGING_DIRNAME = "dream_staging"
+DREAM_SESSIONS_FILENAME = "dream_sessions.json"
+DREAM_SESSION_PREFIX = "dream-night-"
+DEV_LOG_FILENAME = "dev.log"
+
+DIARY_FILENAME = "diary.md"
+REPAIR_FILENAME = "repair.md"
+SYNTHESIS_FILENAME = "SYNTHESIS.md"
+# 演化批次一项三：增量夜 staging 放变更单 changes.json（与整份 SYNTHESIS.md 二选一）；
+# 过关的变更单搬到 dreams/changes/<日期>.json 留痕；深梦触发的计数落在 dreams/synthesis_state.json
+CHANGES_FILENAME = "changes.json"
+STAGING_FILES = (DIARY_FILENAME, REPAIR_FILENAME, SYNTHESIS_FILENAME, CHANGES_FILENAME)
+# 项一（收尾批次三）：梦在 staging 写对账单 reconcile.md，commit 搬到 dreams/reconcile/<date>.md
+RECONCILE_FILENAME = "reconcile.md"
+RECONCILE_DIRNAME = "reconcile"
+STAGING_FILES = STAGING_FILES + (RECONCILE_FILENAME,)
+DIARY_MAX_BYTES = 4096     # 4KB 硬顶（镜像实物 2026-11-29.md = 4,092 B）
+SYNTHESIS_MAX_BYTES = 49152  # 48KB 硬顶（演化批次一项二：25KB → 48K）
+CHANGES_DIRNAME = "changes"
+SYNTHESIS_STATE_FILENAME = "synthesis_state.json"
+CHANGES_OPS = ("add", "modify", "demote")   # 没有删除操作：demote 只标记，不移除条目
+DEMOTE_MARK = "〔已降权〕"
+# 项三（收尾批次三）：红线豁免区（pinned 机制）。名单落盘 dreams/pinned.json（初始为空）；
+# 综合稿条目带 pinned 标记（### 名字 📌pinned，稳定可解析）；关卡按名单+标记双重校验，
+# pinned 缺失/降级即整单拒收。名单当前为空，条目由做梦提名、用户确认后才入列。
+PINNED_FILENAME = "pinned.json"
+PINNED_MARK = "📌pinned"
+# 深梦触发口径初值（实现方提案，小默定）：
+#   定量为主——自上次整份以来累计变更 ≥ 30 条，或新增字节 ≥ 上次整份字节的 20%（双口径任一）；
+#   定期兜底——距上次整份 ≥ 30 天；异常强制——关卡连续拒收 ≥ 2 次 → 下一晚转深梦。
+DEEP_DREAM_OPS_THRESHOLD = 30
+DEEP_DREAM_BYTES_RATIO = 0.20
+DEEP_DREAM_MAX_DAYS = 30
+DEEP_DREAM_REJECT_STREAK = 2
+
+# 做梦深浅分级（演化批次二项七）：当夜素材量分级——丰盛=完整梦 / 清淡=轻梦 / 连续清淡=旧账维护。
+# 素材量口径 = 保留轮数（turns_kept，去重后）；阈值与连续清淡天数初值提案，小默定。
+DREAM_LEVELS_FILENAME = "dream_levels.json"
+DREAM_FULL_TURNS_THRESHOLD = 5
+DREAM_LEAN_STREAK_THRESHOLD = 3
+LEVEL_FULL = "full"
+LEVEL_LIGHT = "light"
+LEVEL_MAINTENANCE = "maintenance"
+
+# 综合稿文首索引区（演化批次一项二）：`## 索引` 节在正文之前，一条 `- **<条目名>** — <一行指针>`。
+# 条目名 = 正文 `### ` 小标题原文；索引与正文条目一一对应（增量夜关卡体检用，整份通道不强制，
+# 旧综合稿在下一次深梦时迁移到新格式）。标题须精确等于「## 索引」——旧稿的
+# 「## 索引（装载先看这 6 行…）」是另一节，不认。
+SYNTHESIS_INDEX_TITLE = "索引"
+SYNTHESIS_INDEX_HEADING = f"## {SYNTHESIS_INDEX_TITLE}"
+_H2_RE = re.compile(r"^## (?!#)(.+?)\s*$")
+_H3_RE = re.compile(r"^### (?!#)(.+?)\s*$")
+_INDEX_ITEM_RE = re.compile(r"^- \*\*(.+?)\*\*\s*—\s*(.*?)\s*$")
+
+# 阶段 6c：章节模式 + 收口（docs/TASK-phase6c-A.md）
+CHAPTER_FILENAME = "chapter.md"
+CHAPTERS_DIRNAME = "chapters"
+CHAPTER_MAX_BYTES = 4096    # 4KB 硬顶，与 diary 同
+MACHINE_NAMES = ("beta", "alpha")
+CONSOLIDATED_FILENAME = "consolidated.json"
+MANIFEST_PREFIX = "manifest-"
+CONSOLIDATE_SUFFIX = "-consolidate"
+
+# repair 台账的合法状态不含这些标记（「只许提名不许结案」）；只查状态列，不看说明列
+REPAIR_CLOSE_MARKERS = ("关闭", "closed", "结案")
+REPAIR_GRADUATE_SECTION = "毕业提名"
+_REPAIR_COUNT_RE = re.compile(r"(?:第\s*)?(\d+|零|一|二|两|三|四|五|六|七|八|九|十)\s*次")
+_REPAIR_COUNT_WORDS = {
+    "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
+# 订正注记：状态列中文括号「（…）」内含这些词之一才算（「（五次）」「（最重）」是说明性括注，不算）
+_REPAIR_CORRECTION_WORDS = ("核正", "订正", "口径", "重算")
+_REPAIR_PAREN_RE = re.compile(r"（[^（）]*）")
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _resolve_date(date: Optional[str]) -> tuple[str, str]:
+    """Validate/normalize the date argument. Returns (date, error)."""
+    if date is None or date == "":
+        date = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    if not _DATE_RE.match(date):
+        return "", f"invalid date {date!r}: expected YYYY-MM-DD"
+    try:
+        datetime.date.fromisoformat(date)
+    except ValueError as exc:
+        return "", f"invalid date {date!r}: {exc}"
+    return date, ""
+
+
+def _short_sid(session_id: str) -> str:
+    sid = str(session_id or "")
+    if sid.startswith("local-"):
+        sid = sid[len("local-"):]
+    return sid[:8] or "unknown"
+
+
+def _log(home: Path, message: str) -> None:
+    """Best-effort append to dev.log ([dream] prefix); failure is silent."""
+    try:
+        dev_log = Path(home) / "dreaming" / DEV_LOG_FILENAME
+        dev_log.parent.mkdir(parents=True, exist_ok=True)
+        with dev_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"{_now()} [dream] {message}\n")
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# dream-session mapping (主对话补充设计 §四)
+# ---------------------------------------------------------------------------
+
+def dream_sessions_path(home: Path) -> Path:
+    return Path(home) / "dreaming" / DREAM_SESSIONS_FILENAME
+
+
+def load_dream_sessions(home: Path) -> dict[str, str]:
+    """Registered dream sessions: {``dream-night-<date>``: session_id}."""
+    path = dream_sessions_path(home)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        _log(home, f"dream_sessions.json unreadable, treating as empty: {exc!r}")
+        return {}
+    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+
+
+def write_dream_sessions(home: Path, mapping: dict[str, str]) -> None:
+    path = dream_sessions_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+
+
+def dream_register(home: Path, name: str, session_id: str) -> dict[str, str]:
+    """Manually register one dream session in the mapping (merge-write)."""
+    mapping = load_dream_sessions(home)
+    mapping[str(name)] = str(session_id)
+    write_dream_sessions(home, mapping)
+    return mapping
+
+
+def _resolve_dream_session_map(home: Path,
+                               dream_session_map: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """dream_prep 的梦会话映射来源：显式传入则用传入（core 只收映射，不碰宿主库），
+    缺省只读 ``dreaming/dream_sessions.json``。"""
+    if dream_session_map is not None:
+        return {str(k): str(v) for k, v in dict(dream_session_map).items()}
+    return load_dream_sessions(home)
+
+
+# ---------------------------------------------------------------------------
+# raw parsing
+# ---------------------------------------------------------------------------
+
+def _iter_raw_files(home: Path) -> list[Path]:
+    raw_dir = Path(home) / "dreaming" / "raw"
+    if not raw_dir.is_dir():
+        return []
+    return sorted(raw_dir.glob("*.jsonl"))
+
+
+def _parse_raw_file(path: Path) -> dict[str, Any]:
+    """Parse one raw session file. Returns {session_id, turns, has_session_end,
+    bad_lines}; turns = [{ts, user, assistant}] in file order (bad lines skipped)."""
+    turns: list[dict[str, Any]] = []
+    session_id = ""
+    has_session_end = False
+    session_end_ts = ""
+    bad = 0
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {"session_id": "", "turns": [], "has_session_end": False,
+                "session_end_ts": "", "bad_lines": 0, "error": repr(exc)}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            bad += 1
+            continue
+        if not isinstance(obj, dict):
+            bad += 1
+            continue
+        sid = str(obj.get("session_id") or "")
+        if sid and not session_id:
+            session_id = sid
+        if obj.get("type") == "session_end":
+            has_session_end = True
+            session_end_ts = str(obj.get("ts") or "")
+            continue
+        if obj.get("type") == "turn":
+            turns.append({
+                "ts": str(obj.get("ts") or ""),
+                "user": str(obj.get("user") or ""),
+                "assistant": str(obj.get("assistant") or ""),
+            })
+    return {"session_id": session_id or path.stem, "turns": turns,
+            "has_session_end": has_session_end, "session_end_ts": session_end_ts,
+            "bad_lines": bad, "error": ""}
+
+
+def _local_date(ts: str) -> str:
+    try:
+        return datetime.datetime.fromisoformat(ts).date().isoformat()
+    except ValueError:
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# dream_prep
+# ---------------------------------------------------------------------------
+
+def dream_prep(date: Optional[str] = None, home: Optional[Path | str] = None,
+               dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Deterministic备料 for the dream session of ``date`` (default yesterday).
+
+    ``dream_session_map`` = ``{dream-night-<date>: session_id}`` 映射；core 只收映射
+    （不碰宿主库）。缺省只读 ``dreaming/dream_sessions.json``。"""
+    home = Path(home) if home else config.hermes_home()
+    date, err = _resolve_date(date)
+    if err:
+        return {"ok": False, "errors": [err]}
+    try:
+        return _dream_prep(home, date, dream_session_map)
+    except Exception as exc:  # operator-facing tool: structured failure, not a raise
+        _log(home, f"dream_prep({date}) failed: {exc!r}")
+        return {"ok": False, "errors": [f"dream_prep failed: {exc!r}"]}
+
+
+def _gather_day(home: Path, date: str,
+                dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Parse raw for ``date`` and return merged/deduped material + coverage.
+
+    ``{sessions, rows, total_raw_turns, total_raw_chars, kept, kept_chars, dup,
+    excluded_hit}`` —— ``dream_prep`` 与 ``dream_level`` 共用同一份数字，所以素材量
+    分级和备料包的「保留轮数」口径完全一致（去重后）。"""
+    mapping = _resolve_dream_session_map(home, dream_session_map)
+    excluded_ids = {sid for sid in mapping.values() if sid}
+
+    sessions: list[dict[str, Any]] = []
+    excluded_hit: list[str] = []
+    for path in _iter_raw_files(home):
+        parsed = _parse_raw_file(path)
+        sid = parsed["session_id"]
+        if sid in excluded_ids:
+            excluded_hit.append(sid)
+            continue
+        day_turns = [t for t in parsed["turns"] if _local_date(t["ts"]) == date]
+        has_day_session_end = (
+            parsed["has_session_end"]
+            and _local_date(parsed["session_end_ts"]) == date
+        )
+        if not day_turns and not has_day_session_end:
+            continue  # nothing from this session on ``date``
+        sessions.append({
+            "session_id": sid,
+            "path": path,
+            "day_turns": day_turns,
+            "raw_turn_count": len(parsed["turns"]),
+            "has_session_end": has_day_session_end,
+        })
+
+    # -- coverage manifest numbers (straight from raw, for对账) ---------------
+    rows: list[tuple[str, int, int]] = []
+    total_raw_turns = 0
+    total_raw_chars = 0
+    for s in sorted(sessions, key=lambda x: (x["day_turns"][0]["ts"] if x["day_turns"] else "")):
+        chars = sum(len(t["user"]) + len(t["assistant"]) for t in s["day_turns"])
+        total_raw_turns += len(s["day_turns"])
+        total_raw_chars += chars
+        rows.append((s["session_id"], len(s["day_turns"]), chars))
+
+    # -- merge, sort, dedupe --------------------------------------------------
+    all_turns: list[dict[str, Any]] = []
+    for s in sessions:
+        for t in s["day_turns"]:
+            all_turns.append({"ts": t["ts"], "user": t["user"],
+                              "assistant": t["assistant"],
+                              "sid": s["session_id"]})
+    all_turns.sort(key=lambda t: t["ts"])
+    seen: set[tuple[str, str]] = set()
+    kept: list[dict[str, Any]] = []
+    dup = 0
+    for t in all_turns:
+        key = (t["user"], t["assistant"])
+        if key in seen:
+            dup += 1
+            continue
+        seen.add(key)
+        kept.append(t)
+    kept_chars = sum(len(t["user"]) + len(t["assistant"]) for t in kept)
+    return {"sessions": sessions, "rows": rows,
+            "total_raw_turns": total_raw_turns, "total_raw_chars": total_raw_chars,
+            "kept": kept, "kept_chars": kept_chars, "dup": dup,
+            "excluded_hit": excluded_hit}
+
+
+# ---------------------------------------------------------------------------
+# 做梦深浅分级（项七）
+# ---------------------------------------------------------------------------
+
+def _day_full_turns_threshold(home: Path) -> int:
+    cfg, _ = config.load_config(home)
+    value = cfg.get("dream_full_turns_threshold", DREAM_FULL_TURNS_THRESHOLD)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DREAM_FULL_TURNS_THRESHOLD
+    return parsed if parsed > 0 else DREAM_FULL_TURNS_THRESHOLD
+
+
+def _day_lean_streak_threshold(home: Path) -> int:
+    cfg, _ = config.load_config(home)
+    value = cfg.get("dream_lean_streak_threshold", DREAM_LEAN_STREAK_THRESHOLD)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DREAM_LEAN_STREAK_THRESHOLD
+    return parsed if parsed > 0 else DREAM_LEAN_STREAK_THRESHOLD
+
+
+def dream_levels_path(home: Path) -> Path:
+    return Path(home) / "dreams" / DREAM_LEVELS_FILENAME
+
+
+def load_dream_levels(home: Path) -> dict[str, Any]:
+    """``{"version":1, "days": {date: "full"|"lean"}}``；缺失/损坏 → 空。"""
+    path = dream_levels_path(home)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "days": {}}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        _log(home, f"dream_levels.json unreadable, treating as empty: {exc!r}")
+        return {"version": 1, "days": {}}
+    days = raw.get("days") if isinstance(raw, dict) else None
+    if not isinstance(days, dict):
+        days = {}
+    return {"version": 1,
+            "days": {str(k): str(v) for k, v in days.items() if str(v) in ("full", "lean")}}
+
+
+def _prev_date(date: str) -> str:
+    return (datetime.date.fromisoformat(date) - datetime.timedelta(days=1)).isoformat()
+
+
+def _day_level(turns_kept: int, home: Path) -> str:
+    """当日素材量级别（不是做梦级别）：turns_kept ≥ 阈值 → full，否则 lean。"""
+    return "full" if turns_kept >= _day_full_turns_threshold(home) else "lean"
+
+
+def _record_day_level(home: Path, date: str, level: str) -> None:
+    """记录当日素材量级别（供次日算连续清淡天数）；失败静默（宁丢状态不阻塞做梦）。"""
+    try:
+        levels = load_dream_levels(home)
+        levels["days"][date] = level
+        path = dream_levels_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(levels, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _lean_streak_for(home: Path, date: str) -> int:
+    """连续清淡天数（把当日算在内）：当日视为 lean，往前数连续的 lean 日。"""
+    levels = load_dream_levels(home)
+    streak = 1
+    d = _prev_date(date)
+    while levels["days"].get(d) == "lean":
+        streak += 1
+        d = _prev_date(d)
+    return streak
+
+
+def _classify_level(turns_kept: int, home: Path, date: str) -> dict[str, Any]:
+    """按保留轮数 + 连续清淡天数给出做梦级别：full / light / maintenance。"""
+    full_th = _day_full_turns_threshold(home)
+    streak_th = _day_lean_streak_threshold(home)
+    if turns_kept >= full_th:
+        return {"level": LEVEL_FULL,
+                "reason": f"素材丰盛：保留 {turns_kept} 轮 ≥ {full_th} 轮",
+                "turns_kept": turns_kept, "lean_streak": 0}
+    streak = _lean_streak_for(home, date)
+    if streak >= streak_th:
+        return {"level": LEVEL_MAINTENANCE,
+                "reason": f"连续清淡 {streak} 天 ≥ {streak_th} 天",
+                "turns_kept": turns_kept, "lean_streak": streak}
+    return {"level": LEVEL_LIGHT,
+            "reason": f"素材清淡：保留 {turns_kept} 轮 < {full_th} 轮（连续清淡 {streak} 天）",
+            "turns_kept": turns_kept, "lean_streak": streak}
+
+
+def _gate_level(home: Path, date: str) -> str:
+    """关卡用级别：读 dream_prep 当日记下的素材量级别（未记/丰盛 → full，无级别约束）。"""
+    material = load_dream_levels(home)["days"].get(date)
+    if material is None or material == "full":
+        return LEVEL_FULL
+    if _lean_streak_for(home, date) >= _day_lean_streak_threshold(home):
+        return LEVEL_MAINTENANCE
+    return LEVEL_LIGHT
+
+
+def dream_level(home: Optional[Path | str] = None, date: Optional[str] = None) -> dict[str, Any]:
+    """今晚做梦级别（只读，不写状态）：``{level, reason, turns_kept, chars_kept, lean_streak}``。
+    与 ``dream_prep`` 同口径（去重后保留轮数）。"""
+    home = Path(home) if home else config.hermes_home()
+    date, err = _resolve_date(date)
+    if err:
+        return {"level": LEVEL_FULL, "reason": err, "turns_kept": 0,
+                "chars_kept": 0, "lean_streak": 0}
+    g = _gather_day(home, date)
+    info = _classify_level(len(g["kept"]), home, date)
+    info["chars_kept"] = g["kept_chars"]
+    return info
+
+
+def _dream_prep(home: Path, date: str,
+                dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    dreaming_dir = home / "dreaming"
+    g = _gather_day(home, date, dream_session_map)
+    sessions = g["sessions"]
+    rows = g["rows"]
+    total_raw_turns = g["total_raw_turns"]
+    total_raw_chars = g["total_raw_chars"]
+    kept = g["kept"]
+    kept_chars = g["kept_chars"]
+    dup = g["dup"]
+    excluded_hit = g["excluded_hit"]
+
+    # -- 项二：强度账与降权提名（dream_prep 批量计算）----------------------------
+    # ensure 当前综合稿条目入账（first_seen 基线）→ 算强度表 → 提名建议
+    cfg, _ = config.load_config(home)
+    now = datetime.datetime.now().astimezone()
+    hl = half_life_days(cfg)
+    th = demote_threshold(cfg)
+    patterns = red_line_patterns(cfg)
+    ledger = StrengthLedger(home)
+    syn_path = home / "dreams" / SYNTHESIS_FILENAME
+    syn_text = ""
+    if syn_path.is_file():
+        syn_text = syn_path.read_text(encoding="utf-8", errors="replace")
+        for section, name in parse_synthesis(syn_text)["entries"]:
+            ledger.ensure_synth(name, section, now)
+    strength_rows = ledger.strength_table(now, hl)
+    nominations = ledger.build_nominations(now, hl, th, patterns)
+
+    # -- 项三：晋升提名参考（记事 → 综合稿；只读计算）----------------------------
+    puc = promote_use_count_threshold(cfg)
+    pcd = promote_cross_day_threshold(cfg)
+    pcs = promote_cross_session_threshold(cfg)
+    promos = promotion_candidates(home, puc, pcd, pcs)
+
+    # -- 项七：当夜素材量分级 + 记录当日级别到 dream_levels.json -----------------
+    level_info = _classify_level(len(kept), home, date)
+    _record_day_level(home, date, _day_level(len(kept), home))
+
+    # -- 项一（收尾批次三）：只读对账素材（宿主记忆 vs 综合稿/当日日记/台账）--------
+    reconcile_result = _reconcile_material(home, date, cfg, syn_text)
+
+    # -- render the input package --------------------------------------------
+    input_dir = dreaming_dir / DREAM_INPUT_DIRNAME
+    input_dir.mkdir(parents=True, exist_ok=True)
+    out_path = input_dir / f"{date}.md"
+    out_path.write_text(_render_input(home, date, rows, total_raw_turns,
+                                      total_raw_chars, dup, kept, kept_chars,
+                                      len(excluded_hit), strength_rows,
+                                      nominations, hl, th, promos, puc, pcd, pcs,
+                                      level_info, reconcile_result),
+                       encoding="utf-8")
+
+    # -- backfill session_end gaps (phase-4 leftover; idempotent) -------------
+    backfilled = _backfill_session_end(home, sessions)
+
+    result = {
+        "ok": True,
+        "date": date,
+        "sessions": len(rows),
+        "turns_raw": total_raw_turns,
+        "turns_kept": len(kept),
+        "duplicates_removed": dup,
+        "chars_raw": total_raw_chars,
+        "chars_kept": kept_chars,
+        "excluded_dream_sessions": len(excluded_hit),
+        "session_end_backfilled": backfilled,
+        "strength_table": strength_rows,
+        "strength_nominations": nominations,
+        "strength_half_life_days": hl,
+        "strength_demote_threshold": th,
+        "promotion_candidates": promos,
+        "promote_use_count_threshold": puc,
+        "promote_cross_day_threshold": pcd,
+        "promote_cross_session_threshold": pcs,
+        "level": level_info["level"],
+        "level_reason": level_info["reason"],
+        "lean_streak": level_info["lean_streak"],
+        "reconcile": reconcile_result,
+        "output": str(out_path),
+    }
+    _log(home, f"prep date={date} sessions={len(rows)} turns_raw={total_raw_turns} "
+               f"kept={len(kept)} dup={dup} excluded={len(excluded_hit)} "
+               f"level={level_info['level']} "
+               f"session_end_backfilled={backfilled}")
+    return result
+
+
+def _backfill_session_end(home: Path, sessions: list[dict[str, Any]]) -> list[str]:
+    """Append a mechanical journal end only for raw sessions with a same-day
+    ``session_end`` line (idempotent: the journal itself is the dedup store).
+    The raw turn count is used because the raw end marker's count is advisory.
+    """
+    journal = Journal(home)
+    journal_path = home / "dreaming" / "journal.jsonl"
+    existing = _journal_session_ends(journal_path)
+    backfilled: list[str] = []
+    for s in sessions:
+        if not s["has_session_end"]:
+            continue
+        sid = s["session_id"]
+        if sid in existing:
+            continue
+        turns = s["raw_turn_count"]
+        ts = journal.append(sid, "session_end", f"{turns} turns, ended {_now()}")
+        if ts is not None:
+            backfilled.append(sid)
+        else:
+            _log(home, f"session_end backfill write failed for {sid!r}")
+    return backfilled
+
+
+def _journal_session_ends(journal_path: Path) -> set[str]:
+    """Session ids that already have a ``session_end`` entry in the journal."""
+    ends: set[str] = set()
+    try:
+        text = journal_path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ends
+    except OSError:
+        return ends
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "session_end":
+            ends.add(str(obj.get("session_id") or ""))
+    return ends
+
+
+def _reconcile_material(home: Path, date: str, cfg: dict[str, Any],
+                        syn_text: str) -> dict[str, Any]:
+    """项一（收尾批次三）：只读对账素材。读宿主 MEMORY.md / USER.md（config 可配，
+    默认 <home>/memories/），与综合稿 / 当日日记 / 台账比对，产出疑似重复/冲突候选。
+    宿主文件不可读时静默降级。只读不裁——绝不写宿主文件、不改任何条目。"""
+    host_mem = reconcile.load_host_memory(home, cfg)
+    diary_text = ""
+    diary_file = home / "dreams" / f"{date}.md"
+    if diary_file.is_file():
+        diary_text = diary_file.read_text(encoding="utf-8", errors="replace")
+    repair_text = ""
+    repair_file = home / "dreams" / "repair" / f"{date}.md"
+    if repair_file.is_file():
+        repair_text = repair_file.read_text(encoding="utf-8", errors="replace")
+    candidates = reconcile.build_reconcile_candidates(
+        host_mem["texts"], syn_text, diary_text, repair_text)
+    return {
+        "skipped": host_mem["skipped"],
+        "reason": host_mem["reason"],
+        "candidates": candidates,
+        "host_files_read": list(host_mem["texts"].keys()),
+    }
+
+
+def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
+                  total_turns: int, total_chars: int, dup: int,
+                  kept: list[dict[str, Any]], kept_chars: int,
+                  excluded: int, strength_rows: list[dict[str, Any]],
+                  nominations: list[dict[str, Any]], half_life: int,
+                  threshold: float, promos: list[dict[str, Any]],
+                  puc: int, pcd: int, pcs: int,
+                  level_info: dict[str, Any],
+                  reconcile_result: Optional[dict[str, Any]] = None) -> str:
+    lines: list[str] = [
+        f"# {date} 备料包（dream input）",
+        "",
+        f"> 生成：{_now()}｜来源：本 profile 当日 raw 会话汇总（合并、按时间排序、去重）。",
+        ">",
+        "> **覆盖清单（与 raw 实物对账；字数 = user + assistant 正文字符合计）**",
+        "",
+        "| 来源 | 会话 | 轮次 | 字数 |",
+        "|---|---|---|---|",
+    ]
+    for sid, turns, chars in rows:
+        lines.append(f"| {_short_sid(sid)} | 1 | {turns} | {chars} |")
+    lines.append(f"| **合计** | **{len(rows)}** | **{total_turns}** | **{total_chars}** |")
+    lines += [
+        "",
+        f"> 排除梦会话（dream_sessions.json 登记）：{excluded} 个。",
+        f"> 合并去重：重复 {dup} 轮只留一次，保留 **{len(kept)}** 轮 / **{kept_chars}** 字。",
+        "",
+    ]
+    lines += _render_level_section(level_info)
+    lines += [
+        "## 路径表（梦会话按这里定位与写产出）",
+        "",
+        f"- 备料包：`{home / 'dreaming' / DREAM_INPUT_DIRNAME / (date + '.md')}`",
+        f"- 暂存区（三样产出到这里）：`{home / 'dreaming' / STAGING_DIRNAME / date}/`",
+        f"- dreams 正式目录：`{home / 'dreams'}/`（SYNTHESIS.md、repair/、archive/）",
+        _mode_line(home, date, level_info["level"]),
+        f"- journal：`{home / 'dreaming' / 'journal.jsonl'}`（通气候选事实用 dreaming_record 工具写）",
+        "",
+        "---",
+        "",
+    ]
+    if not kept:
+        lines += [
+            "**本日无本地会话**（当日 raw 无会话，或全部为被排除的梦会话）。空包照常走流程，",
+            "三样产出如实写「本日无素材」，不编造内容。",
+            "",
+        ]
+        lines += _render_strength_section(strength_rows, nominations, half_life, threshold)
+        lines += _render_promotion_section(promos, puc, pcd, pcs)
+        lines += _render_reconcile_section(reconcile_result)
+        return "\n".join(lines)
+    for idx, t in enumerate(kept, start=1):
+        short = _short_sid(t["sid"])
+        hhmmss = t["ts"][11:19] if len(t["ts"]) >= 19 else t["ts"]
+        lines += [
+            f"## 第 {idx} 轮 · {hhmmss} · [来源: {short}]",
+            "",
+            "**用户**：",
+            t["user"] or "（空）",
+            "",
+            "**助手**：",
+            t["assistant"] or "（空）",
+            "",
+        ]
+    lines += _render_strength_section(strength_rows, nominations, half_life, threshold)
+    lines += _render_promotion_section(promos, puc, pcd, pcs)
+    lines += _render_reconcile_section(reconcile_result)
+    return "\n".join(lines)
+
+
+def _render_level_section(level_info: dict[str, Any]) -> list[str]:
+    """项七：当夜素材量分级，写进备料包（分级标准落纸，不靠梦临场判断）。"""
+    level = level_info.get("level", LEVEL_FULL)
+    reason = level_info.get("reason", "")
+    lines: list[str] = [
+        "## 当夜素材量分级（项七）",
+        "",
+        f"> 今晚级别：**{_level_label(level)}** —— {reason}。",
+    ]
+    if level == LEVEL_FULL:
+        lines += [
+            "> 正常流程：写 `diary.md` + `repair.md` + 综合稿（整份或增量，见「综合稿通道」行）。",
+            "",
+        ]
+    elif level == LEVEL_LIGHT:
+        lines += [
+            "> **只写 `diary.md` 留痕**，不写 `repair.md`、不写 `SYNTHESIS.md`、不写 `changes.json`。",
+            "> 关卡按级别验收：轻梦产出 repair 或综合稿即整单拒收。",
+            "",
+        ]
+    else:  # maintenance
+        lines += [
+            "> 写 `diary.md` + `repair.md` + `changes.json`（增量变更单，只含 `demote` 降权与 `add` 晋升提名），",
+            "> **不写整份 `SYNTHESIS.md`**。关卡按级别验收：旧账维护产出整份 SYNTHESIS.md 即整单拒收。",
+            "",
+        ]
+    return lines
+
+
+def _level_label(level: str) -> str:
+    return {"full": "完整梦", "light": "轻梦", "maintenance": "旧账维护"}.get(level, "完整梦")
+
+
+def _render_promotion_section(promos: list[dict[str, Any]],
+                              puc: int, pcd: int, pcs: int) -> list[str]:
+    """项三：晋升提名参考，写进备料包供梦据以写 add 变更单（只给量化指标 + 出处）。"""
+
+    def cell(text: Any, width: int = 40) -> str:
+        s = str(text or "").replace("|", "\\|").replace("\n", " ")
+        return s if len(s) <= width else s[:width - 1] + "…"
+
+    lines: list[str] = [
+        "",
+        "## 晋升提名参考（项三）",
+        "",
+        "> 晋升明规则（记事 → 综合稿，满足其一可提名，提名必须给出处）：",
+        f"> ① 被引用次数 ≥ {puc} 次；② 跨天仍有效（≥ {pcd} 天且 ≥ {pcs} 会话）；",
+        "> ③ 被用户本人确认（当日对话明确表达，代码不判，由梦据当日原文确认）。",
+        "> 晋升 = 写 add 变更单（增量夜）或写进整份综合稿（深梦）；source 必须带会话 id / 日期 / 原文指针。",
+        "",
+        "| 记事（归一化正文） | 被引用 | 跨天 | 跨会话 | 日期范围 | 候选 |",
+        "|---|---|---|---|---|---|",
+    ]
+    if not promos:
+        lines.append("| （无） | | | | | |")
+    else:
+        for p in promos:
+            flag = "是" if p["nominated"] else "—"
+            span = f"{p['first_date']}~{p['last_date']}" if p["first_date"] else "—"
+            lines.append(f"| {cell(p['text'])} | {p['use_count']} | "
+                         f"{p['distinct_days']} | {p['distinct_sessions']} | {span} | {flag} |")
+    lines.append("")
+    return lines
+
+
+def _render_reconcile_section(reconcile_result: Optional[dict[str, Any]]) -> list[str]:
+    """项一（收尾批次三）：对账节——宿主记忆与 dream 记录比对，只列不裁，裁决权在用户。"""
+    if not reconcile_result:
+        return []
+    lines: list[str] = ["", "## 对账（宿主记忆 vs 综合稿/日记/台账）", ""]
+    if reconcile_result.get("skipped"):
+        lines += [f"> {reconcile_result.get('reason') or '宿主记忆文件不可读，跳过对账'}", ""]
+        return lines
+    candidates = reconcile_result.get("candidates") or []
+    if not candidates:
+        lines += ["> 未发现疑似重复或冲突条目。", ""]
+        return lines
+    lines += [
+        "> 疑似重复/冲突仅作提名参考，**只列不裁**——梦把确认项写进 `reconcile.md`，",
+        "> 裁决权在用户，任何一条都不许实现方或梦自行改宿主文件 / 综合稿 / 删条目。",
+        "",
+    ]
+    for i, c in enumerate(candidates, 1):
+        kind = "重复" if c["type"] == "duplicate" else "冲突"
+        host = c["host"]
+        dream = c["dream"]
+        lines += [
+            f"### {i}. 疑似{kind}",
+            "",
+            f"- 宿主侧（{host['source']}）：`{host['text']}`",
+            f"- dream 侧（{dream['source']}）：`{dream['text']}`",
+            "",
+        ]
+    return lines
+
+
+def _render_strength_section(strength_rows: list[dict[str, Any]],
+                             nominations: list[dict[str, Any]],
+                             half_life: int, threshold: float) -> list[str]:
+    """项二：强度表 + 降权提名，写进备料包供梦据以提名（只提名，不删改）。"""
+    lines: list[str] = [
+        "",
+        "## 强度表与降权提名（项二）",
+        "",
+        f"> 半衰期 {half_life} 天｜降权提名阈值 strength < {threshold}｜只作提名参考，",
+        "> 降权须经 changes.json 的 demote 走关卡；疑似红线内容只提名留人工审。",
+        "",
+        "| 类型 | 条目 | 强度 | 距上次使用(天) | 被用次数 |",
+        "|---|---|---|---|---|",
+    ]
+    for r in strength_rows:
+        lines.append(f"| {r['kind']} | {r['name']} | {r['strength']:.3f} | "
+                     f"{r['age_days']:.1f} | {r['use_count']} |")
+    if not strength_rows:
+        lines.append("| （无条目） | | | | |")
+    lines += ["", "### 降权提名（供梦写 demote 变更单；人工审项不直接降）", ""]
+    if not nominations:
+        lines += ["- 无（没有条目强度低于阈值）。", ""]
+    else:
+        for n in nominations:
+            flag = "人工审（疑似红线）" if n["red_line_hit"] else "提名降级"
+            lines.append(f"- [{flag}] {n['kind']} `{n['name']}` → {n['source']}；{n['reason']}")
+        lines.append("")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# dream_commit
+# ---------------------------------------------------------------------------
+
+def dream_commit(date: Optional[str] = None, home: Optional[Path | str] = None,
+                 protected_names: Optional[Iterable[str]] = None) -> dict[str, Any]:
+    """Validate staged products and move them into the official dreams/ tree.
+
+    两条通道（演化批次一项三）：staging 放 ``SYNTHESIS.md`` = 整份（深梦专供）；放
+    ``changes.json`` = 增量——以现行综合稿为底应用变更单，再对整份综合稿体检（上限 / 索引区与
+    正文对应 / 受保护条目完整），一项不过整单拒收。``protected_names`` = 关卡体检时不可缺失、
+    不可降权的条目名；项三起 ``dreams/pinned.json`` 的 pinned 条目自动并入（空名单 = 无约束）。
+    """
+    home = Path(home) if home else config.hermes_home()
+    date, err = _resolve_date(date)
+    if err:
+        return {"ok": False, "errors": [err]}
+    try:
+        return _dream_commit(home, date, protected_names)
+    except Exception as exc:
+        _log(home, f"dream_commit({date}) failed: {exc!r}")
+        return {"ok": False, "errors": [f"dream_commit failed: {exc!r}"]}
+
+
+def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[str, Any]:
+    dreams_dir = home / "dreams"
+    staging = home / "dreaming" / STAGING_DIRNAME / date
+    errors: list[str] = []
+
+    # -- 项三：pinned 名单自动载入（合并显式 protected_names）；空名单 = 无约束 -----
+    pinned_names = load_pinned(home)
+    protected = {_entry_base_name(str(n)) for n in (protected_names or ())
+                 if str(n).strip()} | set(pinned_names)
+
+    if not staging.is_dir():
+        return {"ok": False, "errors": [f"staging 目录不存在: {staging}"]}
+
+    # -- 白名单：staging 内清单外文件一律拒收 ---------------------------------
+    present = sorted(p.name for p in staging.iterdir())
+    unexpected = [name for name in present if name not in STAGING_FILES]
+    if unexpected:
+        errors.append("清单外文件（白名单拒收）: " + ", ".join(unexpected))
+
+    # -- 项七：关卡按级别验收（常规夜；收口提交不受素材量分级约束）----------------
+    is_consolidate = manifest_path(home, date).is_file()
+    level = None if is_consolidate else _gate_level(home, date)
+
+    diary_path = staging / DIARY_FILENAME
+    repair_path = staging / REPAIR_FILENAME
+    synthesis_path = staging / SYNTHESIS_FILENAME
+    changes_path = staging / CHANGES_FILENAME
+    reconcile_path = staging / RECONCILE_FILENAME
+    incremental = changes_path.is_file()
+
+    # -- 轻梦：只写日记留痕，不写 repair / 综合稿 / 台账 ----------------------
+    if level == LEVEL_LIGHT:
+        forbidden = [n for n in present if n != DIARY_FILENAME]
+        if forbidden:
+            errors.append(f"轻梦（素材清淡）只写日记留痕，staging 出现越界产物 {forbidden} "
+                          f"→ 拒收（不写 repair 与综合稿）")
+        if DIARY_FILENAME not in present:
+            errors.append("轻梦缺 diary.md")
+        if errors:
+            return _commit_fail(home, date, errors)
+        # 只搬 diary.md（跳过 repair / SYNTHESIS / 增量校验）
+        diary_bytes = diary_path.stat().st_size
+        if diary_bytes > DIARY_MAX_BYTES:
+            errors.append(f"diary.md 超硬顶: {diary_bytes} B > {DIARY_MAX_BYTES} B")
+        diary_head = diary_path.read_text(encoding="utf-8", errors="replace").lstrip()
+        if not diary_head.startswith(f"# {date}"):
+            errors.append(f"diary.md 标题不合规格：首行应以「# {date}」开头")
+        if errors:
+            return _commit_fail(home, date, errors)
+        dst = dreams_dir / f"{date}.md"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(diary_path), str(dst))
+        _log(home, f"commit date={date} level=light moved=[{dst}]")
+        return {"ok": True, "date": date, "moved": [str(dst)], "consolidated": [],
+                "mode": "light", "applied_ops": 0, "deep_due": ""}
+
+    # -- 校验 1：diary + repair 齐备；综合稿整份（SYNTHESIS.md，深梦）或增量
+    #    （changes.json，常规夜）二选一 ------------------------------------------------
+    if level == LEVEL_MAINTENANCE and synthesis_path.is_file():
+        errors.append(f"旧账维护（连续清淡）不重写综合稿，staging 出现整份 {SYNTHESIS_FILENAME} "
+                      f"→ 拒收（只跑降权与晋升提名）")
+    missing = [name for name in (DIARY_FILENAME, REPAIR_FILENAME)
+               if not (staging / name).is_file()]
+    if synthesis_path.is_file() and incremental:
+        errors.append(f"{SYNTHESIS_FILENAME} 与 {CHANGES_FILENAME} 只能二选一："
+                      f"整份（深梦）走 {SYNTHESIS_FILENAME}，增量夜走 {CHANGES_FILENAME}")
+    elif not synthesis_path.is_file() and not incremental:
+        missing.append(f"{SYNTHESIS_FILENAME} 或 {CHANGES_FILENAME}（整份 / 增量二选一）")
+    if missing:
+        errors.append("三样不齐，缺: " + ", ".join(missing))
+    # -- 项一：对账单 reconcile.md 只许新建，目标已存在 → 拒收不覆盖 -------------
+    if reconcile_path.is_file():
+        reconcile_target = dreams_dir / RECONCILE_DIRNAME / f"{date}.md"
+        if reconcile_target.is_file():
+            errors.append(f"对账单 {RECONCILE_FILENAME} 目标已存在（只许新建）: {reconcile_target}")
+    if errors:
+        return _commit_fail(home, date, errors, incremental=incremental)
+
+    # -- 硬顶 + 标题格式（diary）----------------------------------------------
+    diary_bytes = diary_path.stat().st_size
+    if diary_bytes > DIARY_MAX_BYTES:
+        errors.append(f"diary.md 超硬顶: {diary_bytes} B > {DIARY_MAX_BYTES} B")
+    diary_head = diary_path.read_text(encoding="utf-8", errors="replace").lstrip()
+    if not diary_head.startswith(f"# {date}"):
+        errors.append(f"diary.md 标题不合规格：首行应以「# {date}」开头")
+
+    current_syn = dreams_dir / SYNTHESIS_FILENAME
+    order: Optional[dict[str, Any]] = None
+    new_text = ""
+    if incremental:
+        # -- 增量通道（演化批次一项三）：现行综合稿 + 变更单 → 应用 → 整份体检 ------
+        new_text, order, inc_errors = _apply_increment(home, date, changes_path, protected)
+        errors.extend(inc_errors)
+        synthesis_bytes = len(new_text.encode("utf-8")) if not inc_errors else 0
+    else:
+        # -- 整份通道（深梦）：硬顶 + 旧版已归档 -----------------------------------
+        synthesis_bytes = synthesis_path.stat().st_size
+        if synthesis_bytes > SYNTHESIS_MAX_BYTES:
+            errors.append(f"SYNTHESIS.md 超硬顶: {synthesis_bytes} B > {SYNTHESIS_MAX_BYTES} B")
+        new_full_text = synthesis_path.read_text(encoding="utf-8", errors="replace")
+        if current_syn.is_file():
+            old_text = current_syn.read_text(encoding="utf-8", errors="replace")
+            old_names = {name for _section, name in parse_synthesis(old_text)["entries"]}
+            new_names = {name for _section, name in parse_synthesis(new_full_text)["entries"]}
+            removed = sorted(old_names - new_names)
+            if removed:
+                errors.append(f"整份 SYNTHESIS.md 删除了旧条目: {removed} → 拒收")
+
+        # -- 项三：深梦整份提交 pinned 缺失或被降级 → 整单拒收 ----------------------
+        if protected:
+            errors.extend(_protected_missing_demoted_errors(new_full_text, protected))
+
+        # -- 校验 3：SYNTHESIS 旧版已归档 -----------------------------------------
+        if current_syn.is_file():
+            cur_digest = hashlib.sha256(current_syn.read_bytes()).hexdigest()
+            archive_dir = dreams_dir / "archive"
+            archived = False
+            if archive_dir.is_dir():
+                for arc in archive_dir.glob("*.md"):
+                    try:
+                        if hashlib.sha256(arc.read_bytes()).hexdigest() == cur_digest:
+                            archived = True
+                            break
+                    except OSError:
+                        continue
+            if not archived:
+                errors.append("SYNTHESIS 旧版未归档：dreams/archive/ 中找不到与当前 "
+                              "SYNTHESIS.md 内容一致的版本")
+
+    # -- 校验 4：repair 只含合法迁移 ------------------------------------------
+    errors.extend(_check_repair(home, date, repair_path, dreams_dir))
+
+    if errors:
+        return _commit_fail(home, date, errors, incremental=incremental)
+
+    # -- 搬入正式目录 ----------------------------------------------------------
+    extra_moves: list[tuple[Path, Path]] = []
+    if incremental:
+        assert order is not None
+        _archive_synthesis_copy(dreams_dir, current_syn, f"{date}-pre-increment")  # 版本只增不毁
+        synthesis_path.write_text(new_text, encoding="utf-8")  # 应用后的新版走同一条搬家路
+        extra_moves.append((changes_path, dreams_dir / CHANGES_DIRNAME / f"{date}.json"))
+    moved: list[str] = []
+    for src, dst in (
+        (diary_path, dreams_dir / f"{date}.md"),
+        (repair_path, dreams_dir / "repair" / f"{date}.md"),
+        (synthesis_path, dreams_dir / SYNTHESIS_FILENAME),
+        *extra_moves,
+    ):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        moved.append(str(dst))
+    if reconcile_path.is_file():  # 项一：对账单（可选，只许新建；目标不存在已在上方校验）
+        reconcile_target = dreams_dir / RECONCILE_DIRNAME / f"{date}.md"
+        reconcile_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(reconcile_path), str(reconcile_target))
+        moved.append(str(reconcile_target))
+    _log(home, f"commit date={date} mode={'increment' if incremental else 'full'} moved={moved}")
+    consolidated = _mark_consolidated(home, date)  # 收口标记只在搬家成功后落（阶段 6c）
+    if incremental:
+        assert order is not None
+        state = _state_after_increment(home, date, order)
+        applied = len(order.get("ops") or [])
+    else:
+        state = _state_after_full(home, date, synthesis_bytes)
+        applied = 0
+    return {"ok": True, "date": date, "moved": moved, "consolidated": consolidated,
+            "mode": "increment" if incremental else "full",
+            "applied_ops": applied, "deep_due": state["deep_due"]}
+
+
+def _commit_fail(home: Path, date: str, errors: list[str],
+                 incremental: bool = False) -> dict[str, Any]:
+    _log(home, f"commit date={date} REJECTED: {errors}")
+    result: dict[str, Any] = {"ok": False, "date": date, "errors": errors}
+    if incremental:
+        result["deep_due"] = _state_after_reject(home, date)["deep_due"]
+    return result
+
+
+def _check_repair(home: Path, date: str, repair_path: Path, dreams_dir: Path) -> list[str]:
+    """校验 4：repair 变更只含合法迁移（新增 / 计数+1 / 提名）。
+    出现关闭（状态列含关闭类标记）或删除（旧条目号消失）→ 整单拒收。"""
+    errors: list[str] = []
+    new_text = repair_path.read_text(encoding="utf-8", errors="replace")
+    if REPAIR_GRADUATE_SECTION not in new_text:
+        errors.append(f"repair.md 缺「{REPAIR_GRADUATE_SECTION}」区（格式要求）")
+
+    prev_ledger = _latest_previous_repair(dreams_dir, date)
+    new_rows = _parse_repair_ledger(new_text)
+    if new_rows is None:
+        errors.append("repair.md 无法解析出「开项」台账表")
+        return errors
+    new_ids = {rid for rid, _status in new_rows}
+    for _rid, status in new_rows:
+        low = status.lower()
+        if any(marker in status or marker in low for marker in REPAIR_CLOSE_MARKERS):
+            errors.append(f"repair.md 出现关闭/结案迁移（条目 #{_rid} 状态={status!r}）→ 拒收")
+    if prev_ledger is not None:
+        prev_rows = _parse_repair_ledger(prev_ledger.read_text(encoding="utf-8",
+                                                              errors="replace"))
+        if prev_rows is None:
+            errors.append(f"上一份台账 {prev_ledger.name} 无法解析出「开项」表，无法核对")
+        else:
+            prev_by_id = dict(prev_rows)
+            new_by_id = dict(new_rows)
+            prev_ids = set(prev_by_id)
+            new_ids = set(new_by_id)
+            gone = sorted(prev_ids - new_ids)
+            if gone:
+                errors.append(f"repair.md 删除了旧条目: {gone} → 拒收")
+            for rid in sorted(prev_ids & new_ids):
+                old_status = prev_by_id[rid]
+                new_status = new_by_id[rid]
+                if not _repair_transition_allowed(old_status, new_status):
+                    errors.append(
+                        f"repair.md 条目 #{rid} 非法状态迁移："
+                        f"{old_status!r} → {new_status!r}（只允许原样、计数+1、带订正注记的口径重算、"
+                        f"提名或被提名条目复发+1）"
+                    )
+    return errors
+
+
+def _repair_transition_allowed(old_status: str, new_status: str) -> bool:
+    """Return whether one existing ledger status has a legal next state.
+
+    口径（阶段 6a）：计数 = 发生次数累计，纯「开」即 1 次。状态统一解析为
+    ``(kind, count)``，``kind ∈ {"open", "nominated"}``，不再有 open/counted 双轨。
+    迁移规则 fail-closed（docs/TASK-phase6a.md §二）::
+
+        1. 同 kind 且 count_n == count_o             → 原样，放行
+        2. 同 kind 且 count_n == count_o + 1         → 合法 +1，放行
+        3. 同 kind 且 count 跳变 + 新状态带订正注记   → 口径重算，放行
+        4. open → nominated（任意 count）            → 提名，放行
+        5. nominated → open 且 count_n == count_o + 1 → 被提名条目复发，放行
+        6. 其余一切                                  → 拒收
+
+    订正注记 = 新状态列中文括号「（…）」内含「核正 / 订正 / 口径 / 重算」之一；
+    「开 · 模式（五次）」「开（最重）」的括注是说明性的，不放行跳变。
+    无法解析的状态词按字面比对（完全相同才放行）。
+    """
+    old = _repair_status_kind(old_status)
+    new = _repair_status_kind(new_status)
+    if old is None or new is None:
+        return old_status.strip() == new_status.strip()
+    if old == new:
+        return True                                   # 规则 1：原样
+    if old[0] == new[0]:
+        # 规则 2 / 3：同 kind，合法 +1 或带订正注记的口径重算
+        return new[1] == old[1] + 1 or _repair_has_correction(new_status)
+    if new[0] == "nominated":
+        return True                                   # 规则 4：提名
+    # 走到这里只剩 nominated → open：规则 5，被提名条目复发 +1
+    return new[1] == old[1] + 1
+
+
+def _repair_has_correction(status: str) -> bool:
+    """状态列的中文括号里是否带订正注记（核正 / 订正 / 口径 / 重算之一）。"""
+    return any(word in paren for paren in _REPAIR_PAREN_RE.findall(status)
+               for word in _REPAIR_CORRECTION_WORDS)
+
+
+def _repair_status_kind(status: str) -> Optional[tuple[str, int]]:
+    """Normalize the status language of the mirror ledgers into ``(kind, count)``.
+
+    计数 = 发生次数累计（纯「开」即已发生 1 次）。镜像正本里实际出现过的状态词形：
+    「开」「开 · 已复发」「开 · 二次 / 三次 / N 次」「开 · 累计三次」「开 · 当日两次」
+    「开 · 模式（五次）」「开（最重）」「开（新）」「已提名毕业」。解析规则：
+    - 以「开」开头：有「N 次」（中文或阿拉伯数字）→ ``("open", N)``；
+      否则有「已复发」→ ``("open", 2)``；否则 → ``("open", 1)``。
+      括注（「最重」「新」「模式」「11-24 升级」）不参与计数。
+    - 「已提名毕业」→ ``("nominated", N)``：括注里写了「N 次」就取 N 保留计数，
+      没写则按 1（保留计数靠台账写成「已提名毕业（五次）」）。
+    - 其它词 → ``None``（迁移时只认字面相同）。
+    """
+    text = status.replace(" ", "").replace("　", "")
+    if text.startswith("已提名毕业"):
+        match = _REPAIR_COUNT_RE.search(text)
+        return ("nominated", _repair_count(match)) if match else ("nominated", 1)
+    if not text.startswith("开"):
+        return None
+    match = _REPAIR_COUNT_RE.search(text)
+    if match:
+        return ("open", _repair_count(match))
+    if "已复发" in text:
+        return ("open", 2)
+    return ("open", 1)
+
+
+def _repair_count(match: "re.Match[str]") -> int:
+    token = match.group(1)
+    return int(token) if token.isdigit() else _REPAIR_COUNT_WORDS[token]
+
+
+def _latest_previous_repair(dreams_dir: Path, date: str) -> Optional[Path]:
+    repair_dir = dreams_dir / "repair"
+    if not repair_dir.is_dir():
+        return None
+    candidates = []
+    for p in repair_dir.glob("*.md"):
+        m = _DATE_RE.match(p.stem)
+        if m and p.stem < date:
+            candidates.append(p)
+    return max(candidates, key=lambda p: p.stem) if candidates else None
+
+
+def _parse_repair_ledger(text: str) -> Optional[list[tuple[int, str]]]:
+    """Parse the open-items ledger table into [(entry_id, status)]. Returns
+    None when no such table is present (fail-closed).
+
+    台账表 = 表头首列为「#」且含「状态」列的 Markdown 表格。两种版式都认：
+    - 11-28 起：表在「## 开项」节下（模板版式）；
+    - 11-21…11-27 早期版式：表直接放在一级标题下，没有「## 开项」节
+      （阶段 5 的解析器在这一步 fail-closed 跳过，阶段 6a 为正本夹具补齐）。
+    「## 已关」等其它表（表头没有「状态」列）不会被误认。
+    """
+    for table in _markdown_tables(text):
+        header = [c.strip() for c in table[0].strip("|").split("|")]
+        if not header or header[0] != "#" or "状态" not in header:
+            continue
+        status_col = header.index("状态")
+        rows: list[tuple[int, str]] = []
+        for line in table[1:]:
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            first = cells[0].replace("**", "").strip() if cells else ""
+            if not re.fullmatch(r"\d+", first):
+                continue  # header/separator rows
+            if len(cells) > status_col:
+                rows.append((int(first), cells[status_col].replace("**", "").strip()))
+        if rows:
+            return rows
+    return None
+
+
+def _markdown_tables(text: str) -> list[list[str]]:
+    """Split markdown text into contiguous table blocks, each a list of row lines."""
+    tables: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("|") and s.endswith("|"):
+            current.append(s)
+        elif current:
+            tables.append(current)
+            current = []
+    if current:
+        tables.append(current)
+    return tables
+
+
+def parse_synthesis(text: str) -> dict[str, Any]:
+    """Parse the structural skeleton of a SYNTHESIS document.
+
+    Returns ``{"index": [(name, pointer)], "entries": [(section, name)]}``:
+    - entry = one ``### `` heading (条目名 = heading text, pinned 标记 ``📌pinned`` 剥除),
+      ``section`` = the enclosing ``## `` heading text (``""`` when the entry precedes
+      every ``## ``);
+    - index = the ``- **<条目名>** — <指针>`` lines inside the ``## 索引`` section
+      (heading matched exactly, pinned 标记剥除), in order. Old documents without the
+      index → ``[]``.
+    """
+    index: list[tuple[str, str]] = []
+    entries: list[tuple[str, str]] = []
+    section = ""
+    in_index = False
+    for line in text.splitlines():
+        m2 = _H2_RE.match(line)
+        if m2:
+            section = m2.group(1)
+            in_index = section == SYNTHESIS_INDEX_TITLE
+            continue
+        m3 = _H3_RE.match(line)
+        if m3:
+            in_index = False
+            entries.append((section, _entry_base_name(m3.group(1))))
+            continue
+        if in_index:
+            m = _INDEX_ITEM_RE.match(line)
+            if m:
+                index.append((_entry_base_name(m.group(1)), m.group(2)))
+    return {"index": index, "entries": entries}
+
+
+# ---------------------------------------------------------------------------
+# 综合稿增量编辑 + 深梦兜底（演化批次一项三，docs/TASK-evolution-batch1.md §三）
+# ---------------------------------------------------------------------------
+
+def _validate_change_order(order: Any, date: str) -> list[str]:
+    """变更单 schema 校验：{date, ops:[...]}，每条 op ∈ {add, modify, demote}，带理由与出处。
+    **没有删除操作**：条目只能被标记降权（demote），不能从综合稿里移除。"""
+    if not isinstance(order, dict):
+        return [f"{CHANGES_FILENAME} 须是 JSON 对象 {{{{date, ops}}}}"]
+    errors: list[str] = []
+    if str(order.get("date") or "") != date:
+        errors.append(f"变更单 date 与提交日不符：{order.get('date')!r} ≠ {date!r}")
+    ops = order.get("ops")
+    if not isinstance(ops, list) or not ops:
+        return errors + ["变更单 ops 须是非空数组"]
+    for i, op in enumerate(ops, 1):
+        if not isinstance(op, dict):
+            errors.append(f"ops[{i}] 须是对象")
+            continue
+        kind = str(op.get("op") or "")
+        if kind not in CHANGES_OPS:
+            errors.append(f"ops[{i}] 不认识的 op {kind!r}（只认 add / modify / demote，没有删除操作）")
+            continue
+        for field in ("section", "name", "reason", "source"):
+            if not str(op.get(field) or "").strip():
+                errors.append(f"ops[{i}] {kind} 缺 {field}（每条变更须带理由与出处）")
+        for field in {"add": ("body",), "modify": ("old", "new")}.get(kind, ()):
+            if not str(op.get(field) or ""):
+                errors.append(f"ops[{i}] {kind} 缺 {field}")
+    return errors
+
+
+def _op_bytes(op: dict[str, Any]) -> int:
+    """一条变更引入的新文本字节数（深梦「字节占比」口径的累计单位）。"""
+    return len(str(op.get("body") or op.get("new") or op.get("reason") or "").encode("utf-8"))
+
+
+def _synthesis_spans(lines: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Line-level skeleton: ``sections`` [{title, start, end}] / ``entries`` [{section, name,
+    start, end}] (end = next ``##``/``###`` heading or EOF; exclusive)."""
+    sections: list[dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
+    title, start = "", -1
+    i, n = 0, len(lines)
+    while i < n:
+        m2 = _H2_RE.match(lines[i])
+        if m2:
+            if start >= 0:
+                sections.append({"title": title, "start": start, "end": i})
+            title, start = m2.group(1), i
+            i += 1
+            continue
+        m3 = _H3_RE.match(lines[i])
+        if m3:
+            j = i + 1
+            while j < n and not (_H2_RE.match(lines[j]) or _H3_RE.match(lines[j])):
+                j += 1
+            entries.append({"section": title, "name": _entry_base_name(m3.group(1)),
+                            "start": i, "end": j})
+            i = j
+            continue
+        i += 1
+    if start >= 0:
+        sections.append({"title": title, "start": start, "end": n})
+    return {"sections": sections, "entries": entries}
+
+
+def _index_items(lines: list[str]) -> list[tuple[int, str, str]]:
+    """[(line_no, name, pointer)] for the items of the ``## 索引`` section."""
+    out: list[tuple[int, str, str]] = []
+    in_index = False
+    for i, line in enumerate(lines):
+        if _H2_RE.match(line):
+            in_index = line.rstrip() == SYNTHESIS_INDEX_HEADING
+            continue
+        if _H3_RE.match(line):
+            in_index = False
+            continue
+        if in_index:
+            m = _INDEX_ITEM_RE.match(line)
+            if m:
+                out.append((i, _entry_base_name(m.group(1)), m.group(2)))
+    return out
+
+
+def _ensure_index(lines: list[str]) -> list[str]:
+    """Old document without a ``## 索引`` section: derive the index mechanically from the
+    body ``###`` headings (pointer = section) and insert it before the first ``##`` section.
+    No content is rewritten — only the structural index block is added."""
+    if any(line.rstrip() == SYNTHESIS_INDEX_HEADING for line in lines):
+        return lines
+    block = [SYNTHESIS_INDEX_HEADING]
+    block += [f"- **{e['name']}** — {e['section']}" for e in _synthesis_spans(lines)["entries"]]
+    block += ["", "---", ""]
+    first_h2 = next((i for i, line in enumerate(lines) if _H2_RE.match(line)), len(lines))
+    if first_h2 == len(lines) and lines and lines[-1] != "":
+        block = [""] + block
+    return lines[:first_h2] + block + lines[first_h2:]
+
+
+def _apply_op(lines: list[str], op: dict[str, Any], date: str, idx: int) -> tuple[list[str], list[str]]:
+    kind = op["op"]
+    section = str(op["section"]).strip()
+    name = str(op["name"]).strip()
+    tag = f"ops[{idx}] {kind}"
+
+    def find_entry() -> Optional[dict[str, Any]]:
+        return next((e for e in _synthesis_spans(lines)["entries"]
+                     if e["name"] == name and e["section"] == section), None)
+
+    if kind == "add":
+        if section == SYNTHESIS_INDEX_TITLE:
+            return lines, [f"{tag}：不许往索引区本节加条目"]
+        sec = next((s for s in _synthesis_spans(lines)["sections"] if s["title"] == section), None)
+        if sec is None:
+            return lines, [f"{tag}：找不到节 {section!r}"]
+        if any(e["name"] == name for e in _synthesis_spans(lines)["entries"]):
+            return lines, [f"{tag}：条目 {name!r} 已存在"]
+        pos = sec["end"]
+        while pos > sec["start"] + 1 and lines[pos - 1].strip() == "":
+            pos -= 1
+        lines[pos:pos] = ["", f"### {name}", *str(op["body"]).rstrip("\n").split("\n")]
+        items = _index_items(lines)
+        same_section = [item for item in items
+                        if item[2].lstrip(DEMOTE_MARK).startswith(section)]
+        at = (same_section[-1][0] + 1 if same_section else
+              (items[-1][0] + 1 if items else next(
+                  i for i, line in enumerate(lines) if line.rstrip() == SYNTHESIS_INDEX_HEADING) + 1))
+        lines.insert(at, f"- **{name}** — {section}")
+        return lines, []
+
+    entry = find_entry()
+    if entry is None:
+        return lines, [f"{tag}：{section!r} 下找不到条目 {name!r}"]
+    if kind == "modify":
+        body = "\n".join(lines[entry["start"] + 1:entry["end"]])
+        if str(op["old"]) not in body:
+            return lines, [f"{tag}：条目 {name!r} 的 old 与现行正文对不上"]
+        lines[entry["start"] + 1:entry["end"]] = body.replace(
+            str(op["old"]), str(op["new"]), 1).split("\n")
+        return lines, []
+
+    # demote：只标记，不移除——正文追加一行降权注记，索引指针前加〔已降权〕
+    items = _index_items(lines)
+    hit = next((item for item in items if item[1] == name), None)
+    if hit is None:
+        return lines, [f"{tag}：索引区里没有条目 {name!r}"]
+    if hit[2].startswith(DEMOTE_MARK):
+        return lines, [f"{tag}：条目 {name!r} 已降权，不重复降"]
+    pos = entry["end"]
+    while pos > entry["start"] + 1 and lines[pos - 1].strip() == "":
+        pos -= 1
+    lines.insert(pos, f"> 已降权（{date}）：{op['reason']}")
+    items = _index_items(lines)  # 行号因插入变了，重取
+    at = next(i for i, n, _p in items if n == name)
+    lines[at] = f"- **{name}** — {DEMOTE_MARK}{hit[2]}"
+    return lines, []
+
+
+def apply_change_order(text: str, order: dict[str, Any], date: str) -> tuple[str, list[str]]:
+    """Apply one validated change order to a SYNTHESIS document. Returns ``(new_text,
+    errors)``; on any error the whole order is rejected (caller must keep the old text)."""
+    lines = _ensure_index(text.split("\n"))
+    errors: list[str] = []
+    for idx, op in enumerate(order.get("ops") or [], 1):
+        lines, errs = _apply_op(lines, op, date, idx)
+        errors.extend(errs)
+    return "\n".join(lines), errors
+
+
+def _entry_base_name(name: str) -> str:
+    """条目名去掉 pinned 标记（``### 名字 📌pinned`` → ``名字``），供名单比对。"""
+    return str(name or "").replace(PINNED_MARK, "").strip()
+
+
+def pinned_path(home: Path) -> Path:
+    return Path(home) / "dreams" / PINNED_FILENAME
+
+
+def load_pinned(home: Path) -> list[str]:
+    """读 ``dreams/pinned.json`` 的 pinned 条目名列表；缺失/空/损坏 → ``[]``（无约束）。
+
+    名单当前为空（本单不填充）：条目由做梦提名、用户确认后才入列。"""
+    raw = _load_json(pinned_path(home), None, home)
+    if not isinstance(raw, dict):
+        return []
+    entries = raw.get("entries")
+    if not isinstance(entries, list):
+        return []
+    return [_entry_base_name(str(e.get("name")))
+            for e in entries
+            if isinstance(e, dict) and str(e.get("name") or "").strip()]
+
+
+def _protected_missing_demoted_errors(text: str,
+                                      protected_names: Iterable[str]) -> list[str]:
+    """受保护（pinned）条目完整性：名单里每条在正文存在且未降权。返回空 = 通过。"""
+    parsed = parse_synthesis(text)
+    ent = {_entry_base_name(n) for _s, n in parsed["entries"]}
+    demoted = {_entry_base_name(n) for n, pointer in parsed["index"]
+               if pointer.startswith(DEMOTE_MARK)}
+    errors: list[str] = []
+    for name in {_entry_base_name(str(n)) for n in (protected_names or ())
+                 if str(n).strip()}:
+        if name not in ent:
+            errors.append(f"受保护条目缺失: {name!r}")
+        elif name in demoted:
+            errors.append(f"受保护条目被降权: {name!r}")
+    return errors
+
+
+def synthesis_health_errors(text: str, protected_names: Iterable[str] = ()) -> list[str]:
+    """整份综合稿体检（增量应用后）：上限 / 结构（索引区存在且与正文一一对应）/
+    受保护条目完整（不缺失、未降权）。返回空列表 = 通过。"""
+    errors: list[str] = []
+    size = len(text.encode("utf-8"))
+    if size > SYNTHESIS_MAX_BYTES:
+        errors.append(f"增量应用后综合稿超硬顶: {size} B > {SYNTHESIS_MAX_BYTES} B")
+    if not any(line.rstrip() == SYNTHESIS_INDEX_HEADING for line in text.splitlines()):
+        errors.append(f"增量应用后综合稿缺索引区（没有 {SYNTHESIS_INDEX_HEADING} 节）")
+    parsed = parse_synthesis(text)
+    idx = [name for name, _p in parsed["index"]]
+    ent = [name for _s, name in parsed["entries"]]
+    dup = sorted({n for n in idx if idx.count(n) > 1} | {n for n in ent if ent.count(n) > 1})
+    if dup:
+        errors.append(f"索引或正文条目重名: {dup}")
+    missing = [n for n in ent if n not in idx]
+    extra = [n for n in idx if n not in ent]
+    if missing or extra:
+        errors.append(f"索引区与正文不对应：索引缺 {missing}，索引多出 {extra}")
+    errors.extend(_protected_missing_demoted_errors(text, protected_names))
+    return errors
+
+
+def _apply_increment(home: Path, date: str, changes_path: Path,
+                     protected_names: Any) -> tuple[str, Optional[dict[str, Any]], list[str]]:
+    """增量通道的校验：通道合法 → 变更单合法 → 应用 → 体检。任何一步不过返回错误列表
+    （``new_text`` 为空串，现行综合稿不动）。"""
+    current = home / "dreams" / SYNTHESIS_FILENAME
+    if not current.is_file():
+        return "", None, [f"无现行综合稿：首版须走整份提交（staging 放 {SYNTHESIS_FILENAME}）"]
+    mode = dream_mode(home, date)
+    if mode["mode"] == "full":
+        return "", None, [f"今晚须走整份（深梦：{mode['reason']}），不收 {CHANGES_FILENAME}"]
+    order = _load_json(changes_path, None, home)
+    errors = _validate_change_order(order, date)
+    if errors or not isinstance(order, dict):
+        return "", None, errors
+    new_text, errors = apply_change_order(
+        current.read_text(encoding="utf-8", errors="replace"), order, date)
+    if errors:
+        return "", None, errors
+    return new_text, order, synthesis_health_errors(new_text, protected_names or ())
+
+
+def _archive_synthesis_copy(dreams_dir: Path, current: Path, stem: str) -> None:
+    """Copy the current SYNTHESIS into ``archive/<stem>.md`` before an incremental commit
+    replaces it (版本只增不毁). Same content already archived → no new copy; the target
+    exists with different content → ``-2``, ``-3``… never overwrite."""
+    data = current.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    archive_dir = dreams_dir / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    for arc in archive_dir.glob("*.md"):
+        try:
+            if hashlib.sha256(arc.read_bytes()).hexdigest() == digest:
+                return
+        except OSError:
+            continue
+    target, n = archive_dir / f"SYNTHESIS-{stem}.md", 2
+    while target.exists():
+        target = archive_dir / f"SYNTHESIS-{stem}-{n}.md"
+        n += 1
+    target.write_bytes(data)
+
+
+# -- 深梦触发状态机 -------------------------------------------------------------
+
+def synthesis_state_path(home: Path) -> Path:
+    return Path(home) / "dreams" / SYNTHESIS_STATE_FILENAME
+
+
+def _empty_state() -> dict[str, Any]:
+    return {"last_full_date": "", "last_full_bytes": 0, "ops_since_full": 0,
+            "bytes_since_full": 0, "reject_streak": 0, "deep_due": ""}
+
+
+def load_synthesis_state(home: Path) -> dict[str, Any]:
+    """``dreams/synthesis_state.json``; missing/unreadable → defaults. When no full commit
+    has been recorded yet but a SYNTHESIS already exists, its mtime date and size stand in
+    for ``last_full_date`` / ``last_full_bytes`` (derived, not persisted)."""
+    state = _empty_state()
+    raw = _load_json(synthesis_state_path(home), {}, home)
+    if isinstance(raw, dict):
+        state.update({k: raw[k] for k in state if k in raw})
+    if not state["last_full_date"]:
+        syn = Path(home) / "dreams" / SYNTHESIS_FILENAME
+        if syn.is_file():
+            try:
+                mtime = syn.stat().st_mtime
+                state["last_full_date"] = datetime.date.fromtimestamp(mtime).isoformat()
+                state["last_full_bytes"] = syn.stat().st_size
+            except OSError:
+                pass
+    return state
+
+
+def _write_synthesis_state(home: Path, state: dict[str, Any]) -> None:
+    path = synthesis_state_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, path)  # 原子落盘
+
+
+def _deep_reason(state: dict[str, Any], date: str) -> str:
+    """定量 + 定期两口径（异常口径 ``deep_due`` 已由拒收路径落状态）。空串 = 不触发。"""
+    n = int(state.get("ops_since_full") or 0)
+    if n >= DEEP_DREAM_OPS_THRESHOLD:
+        return f"定量：自上次整份以来累计变更 {n} 条 ≥ {DEEP_DREAM_OPS_THRESHOLD} 条"
+    base = int(state.get("last_full_bytes") or 0)
+    b = int(state.get("bytes_since_full") or 0)
+    if base and b / base >= DEEP_DREAM_BYTES_RATIO:
+        return (f"定量：累计新增 {b} B，占上次整份 {base} B 的 "
+                f"{b / base:.0%} ≥ {DEEP_DREAM_BYTES_RATIO:.0%}")
+    last = str(state.get("last_full_date") or "")
+    if last:
+        try:
+            days = (datetime.date.fromisoformat(date) - datetime.date.fromisoformat(last)).days
+        except ValueError:
+            days = 0
+        if days >= DEEP_DREAM_MAX_DAYS:
+            return f"定期：距上次整份 {days} 天 ≥ {DEEP_DREAM_MAX_DAYS} 天"
+    return ""
+
+
+def dream_mode(home: Optional[Path | str] = None, date: Optional[str] = None) -> dict[str, str]:
+    """今晚综合稿走哪条通道（只读，不写状态）：``{"mode": "full"|"increment", "reason": str}``。
+    full = 整份（深梦）：首版 / 已标记深梦 / 定量或定期口径到阈值；increment = 常规夜走变更单。"""
+    home = Path(home) if home else config.hermes_home()
+    date, err = _resolve_date(date)
+    if err:
+        return {"mode": "full", "reason": err}
+    if not (home / "dreams" / SYNTHESIS_FILENAME).is_file():
+        return {"mode": "full", "reason": "首版：无现行综合稿"}
+    state = load_synthesis_state(home)
+    if state["deep_due"]:
+        return {"mode": "full", "reason": state["deep_due"]}
+    reason = _deep_reason(state, date)
+    return {"mode": "full" if reason else "increment", "reason": reason}
+
+
+def _mode_line(home: Path, date: str, level: Optional[str] = None) -> str:
+    if level == LEVEL_LIGHT:
+        return ("- 综合稿通道：**轻梦不写综合稿**——只写 `diary.md`，"
+                "不写 `repair.md` / `SYNTHESIS.md` / `changes.json`")
+    if level == LEVEL_MAINTENANCE:
+        return ("- 综合稿通道：**旧账维护（增量）**——写 `changes.json`（仅 `demote` 降权 + `add` 晋升提名），"
+                "不写整份 `SYNTHESIS.md`")
+    mode = dream_mode(home, date)
+    if mode["mode"] == "full":
+        return f"- 综合稿通道：**整份（深梦：{mode['reason']}）**——写 `{SYNTHESIS_FILENAME}` 到暂存区，不写 {CHANGES_FILENAME}"
+    return (f"- 综合稿通道：**增量**——写 `{CHANGES_FILENAME}`（变更单）到暂存区，"
+            f"不写 `{SYNTHESIS_FILENAME}`")
+
+
+def _state_after_full(home: Path, date: str, new_bytes: int) -> dict[str, Any]:
+    """整份提交成功：计数清零，深梦标记解除。"""
+    state = _empty_state()
+    state.update({"last_full_date": date, "last_full_bytes": new_bytes})
+    _write_synthesis_state(home, state)
+    return state
+
+
+def _state_after_increment(home: Path, date: str, order: dict[str, Any]) -> dict[str, Any]:
+    """增量提交成功：累计条数与字节，拒收连数清零；定量 / 定期口径到阈值 → 落深梦标记
+    （下一晚转深梦）。"""
+    state = load_synthesis_state(home)
+    ops = order.get("ops") or []
+    state["ops_since_full"] = int(state["ops_since_full"]) + len(ops)
+    state["bytes_since_full"] = int(state["bytes_since_full"]) + sum(_op_bytes(op) for op in ops)
+    state["reject_streak"] = 0
+    state["deep_due"] = _deep_reason(state, date)
+    _write_synthesis_state(home, state)
+    return state
+
+
+def _state_after_reject(home: Path, date: str) -> dict[str, Any]:
+    """增量夜被关卡拒收：连数 +1；连续 ≥ DEEP_DREAM_REJECT_STREAK 次 → 落深梦标记。"""
+    state = load_synthesis_state(home)
+    state["reject_streak"] = int(state["reject_streak"]) + 1
+    if state["reject_streak"] >= DEEP_DREAM_REJECT_STREAK:
+        state["deep_due"] = f"异常：关卡连续拒收 {state['reject_streak']} 次"
+    _write_synthesis_state(home, state)
+    return state
+
+
+# ---------------------------------------------------------------------------
+# chapter mode (阶段 6c, 口径 3)：每台机器每晚只写自己的一章
+# ---------------------------------------------------------------------------
+
+def chapters_dir(home: Path) -> Path:
+    return Path(home) / "dreams" / CHAPTERS_DIRNAME
+
+
+def chapter_path(home: Path, date: str, machine: str) -> Path:
+    return chapters_dir(home) / f"{date}-{machine}.md"
+
+
+def consolidated_path(home: Path) -> Path:
+    return chapters_dir(home) / CONSOLIDATED_FILENAME
+
+
+def manifest_path(home: Path, date: str) -> Path:
+    return chapters_dir(home) / f"{MANIFEST_PREFIX}{date}.json"
+
+
+def consolidate_input_path(home: Path, date: str) -> Path:
+    return Path(home) / "dreaming" / DREAM_INPUT_DIRNAME / f"{date}{CONSOLIDATE_SUFFIX}.md"
+
+
+def commit_chapter(date: Optional[str] = None, machine: Optional[str] = None,
+                   home: Optional[Path | str] = None) -> dict[str, Any]:
+    """Validate the one staged chapter and move it into ``dreams/chapters/``.
+
+    只校验章节：staging 内只许有 ``chapter.md``（清单外文件即拒收）、≤4KB、首行是
+    Markdown 标题且含日期与机名（``beta`` / ``alpha``，大小写不敏感）。机名从首行
+    取；传了 ``machine`` 则首行必须含它（钉死本机单写者）。**绝不碰 repair 与
+    SYNTHESIS**。目标已存在且内容不同 → 拒收不覆盖（版本只增不毁）。"""
+    home = Path(home) if home else config.hermes_home()
+    date, err = _resolve_date(date)
+    if err:
+        return {"ok": False, "errors": [err]}
+    try:
+        return _commit_chapter(home, date, machine)
+    except Exception as exc:
+        _log(home, f"commit_chapter({date}) failed: {exc!r}")
+        return {"ok": False, "errors": [f"commit_chapter failed: {exc!r}"]}
+
+
+def _commit_chapter(home: Path, date: str, machine: Optional[str]) -> dict[str, Any]:
+    staging = home / "dreaming" / STAGING_DIRNAME / date
+    if not staging.is_dir():
+        return {"ok": False, "date": date, "errors": [f"staging 目录不存在: {staging}"]}
+
+    # -- 白名单：章节模式只收 chapter.md ----------------------------------------
+    errors: list[str] = []
+    unexpected = sorted(p.name for p in staging.iterdir() if p.name != CHAPTER_FILENAME)
+    if unexpected:
+        errors.append("清单外文件（章节模式只收 chapter.md）: " + ", ".join(unexpected))
+    chapter = staging / CHAPTER_FILENAME
+    if not chapter.is_file():
+        errors.append(f"缺 {CHAPTER_FILENAME}")
+    if errors:
+        return _commit_fail(home, date, errors)
+
+    # -- 硬顶 + 首行标题 --------------------------------------------------------
+    size = chapter.stat().st_size
+    if size > CHAPTER_MAX_BYTES:
+        errors.append(f"chapter.md 超硬顶: {size} B > {CHAPTER_MAX_BYTES} B")
+    text = chapter.read_text(encoding="utf-8", errors="replace")
+    head = text.splitlines()[0] if text.splitlines() else ""
+    if not head.startswith("#"):
+        errors.append(f"chapter.md 首行须是 Markdown 标题（# …），现为 {head!r}")
+    if date not in head:
+        errors.append(f"chapter.md 首行标题缺日期 {date}：{head!r}")
+    found = [m for m in MACHINE_NAMES if m in head.lower()]
+    if machine is None:
+        if len(found) != 1:
+            errors.append(f"chapter.md 首行标题须含且只含一个机名 {MACHINE_NAMES}，现为 {found}：{head!r}")
+        else:
+            machine = found[0]
+    elif machine not in MACHINE_NAMES:
+        errors.append(f"未知机名 {machine!r}，只认 {MACHINE_NAMES}")
+    elif machine not in found:
+        errors.append(f"chapter.md 首行标题未含本机名 {machine!r}：{head!r}")
+    if errors:
+        return _commit_fail(home, date, errors)
+
+    # -- 搬入 chapters/（目标已存在：同内容幂等，不同内容拒收）-------------------
+    assert machine is not None
+    target = chapter_path(home, date, machine)
+    if target.is_file() and target.read_bytes() != chapter.read_bytes():
+        return _commit_fail(home, date, [f"目标已存在且内容不同（章节单写者，不覆盖）: {target}"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(chapter), str(target))
+    _log(home, f"commit_chapter date={date} machine={machine} bytes={size} moved={target}")
+    return {"ok": True, "date": date, "machine": machine, "moved": [str(target)]}
+
+
+# ---------------------------------------------------------------------------
+# consolidate（阶段 6c, 口径 4）：仅 beta 调用；两台章节 → 一份台账与综合
+# ---------------------------------------------------------------------------
+
+def _load_json(path: Path, default: Any, home: Optional[Path] = None) -> Any:
+    """Tolerant JSON read: missing → default; unreadable → default + dev.log."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        if home is not None:
+            _log(home, f"{path.name} unreadable, treating as default: {exc!r}")
+        return default
+
+
+def load_consolidated(home: Path) -> dict[str, dict[str, Any]]:
+    """``{date: {"machines": [...], "missing": [...], "consolidated_at": ...}}``."""
+    raw = _load_json(consolidated_path(home), {}, home)
+    return raw if isinstance(raw, dict) else {}
+
+
+def dream_consolidate(date: Optional[str] = None, home: Optional[Path | str] = None) -> dict[str, Any]:
+    """Deterministic备料 for the consolidate (收口) session of ``date``.
+
+    输入 = ``dreams/chapters/<date>-<机名>.md`` 两台章节；**缺一台用现有的**，manifest
+    记缺口；已记入 ``consolidated.json`` 的章节不再折入（补收口时只折新到的那台）。
+    产出：备料包 ``dreaming/dream_input/<date>-consolidate.md``（待折章节全文 + 两边
+    journal 当日条目 + 路径表）与 ``dreams/chapters/manifest-<date>.json``。收口会话据
+    此写三样到 staging，再走 ``dream_commit`` 校验搬入；搬家成功后 ``dream_commit`` 才把
+    manifest 里的章节记入 ``consolidated.json``（失败不标记，章节不丢）。
+    两台都没章节 / 现有章节均已收口 → ``ok: False``，不写备料包。"""
+    home = Path(home) if home else config.hermes_home()
+    date, err = _resolve_date(date)
+    if err:
+        return {"ok": False, "errors": [err]}
+    try:
+        return _dream_consolidate(home, date)
+    except Exception as exc:
+        _log(home, f"dream_consolidate({date}) failed: {exc!r}")
+        return {"ok": False, "errors": [f"dream_consolidate failed: {exc!r}"]}
+
+
+def _dream_consolidate(home: Path, date: str) -> dict[str, Any]:
+    found = {m: chapter_path(home, date, m) for m in MACHINE_NAMES
+             if chapter_path(home, date, m).is_file()}
+    if not found:
+        return {"ok": False, "date": date,
+                "errors": [f"{date} 两台均无章节（{chapters_dir(home)}）"]}
+    done = load_consolidated(home).get(date, {}).get("machines", [])
+    fold = [m for m in MACHINE_NAMES if m in found and m not in done]
+    missing = [m for m in MACHINE_NAMES if m not in found]
+    if not fold:
+        return {"ok": False, "date": date,
+                "errors": [f"{date} 现有章节均已收口（{sorted(found)}），无可折入"]}
+
+    # -- 当日通气：两边 journal 里落在 date 的条目（机械 session_end 不列）---------
+    journal = Journal(home)
+    journal_sections: list[tuple[str, list[str]]] = []
+    for label, filename in (("本机 journal.jsonl", "journal.jsonl"),
+                           (f"对方 {PEER_JOURNAL_FILENAME}", PEER_JOURNAL_FILENAME)):
+        lines = [f"- [{display_ts(e.get('ts'))}] {e.get('type')}: {e.get('text')}"
+                 for _i, e in journal.read_entries(filename)
+                 if e.get("type") != "session_end" and _local_date(str(e.get("ts") or "")) == date]
+        journal_sections.append((label, lines))
+
+    # -- 项三：晋升提名参考（记事 → 综合稿；只读计算）----------------------------
+    cfg, _ = config.load_config(home)
+    puc = promote_use_count_threshold(cfg)
+    pcd = promote_cross_day_threshold(cfg)
+    pcs = promote_cross_session_threshold(cfg)
+    promos = promotion_candidates(home, puc, pcd, pcs)
+
+    out_path = consolidate_input_path(home, date)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        _render_consolidate_input(home, date, found, fold, missing, journal_sections,
+                                  promos, puc, pcd, pcs),
+        encoding="utf-8")
+
+    manifest = {
+        "date": date,
+        "generated": _now(),
+        "fold": [{"machine": m, "path": str(found[m]),
+                  "bytes": found[m].stat().st_size,
+                  "sha256": hashlib.sha256(found[m].read_bytes()).hexdigest()} for m in fold],
+        "missing": missing,
+        "already_consolidated": [m for m in MACHINE_NAMES if m in found and m not in fold],
+    }
+    mpath = manifest_path(home, date)
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _log(home, f"consolidate date={date} fold={fold} missing={missing} output={out_path}")
+    return {"ok": True, "date": date, "fold": fold, "missing": missing,
+            "output": str(out_path), "manifest": str(mpath),
+            "promotion_candidates": promos,
+            "promote_use_count_threshold": puc,
+            "promote_cross_day_threshold": pcd,
+            "promote_cross_session_threshold": pcs}
+
+
+def _render_consolidate_input(home: Path, date: str, found: dict[str, Path], fold: list[str],
+                              missing: list[str],
+                              journal_sections: list[tuple[str, list[str]]],
+                              promos: list[dict[str, Any]],
+                              puc: int, pcd: int, pcs: int) -> str:
+    def names(items: list[str]) -> str:
+        return "、".join(items) if items else "无"
+
+    lines: list[str] = [
+        f"# {date} 收口备料包（consolidate input）",
+        "",
+        f"> 生成：{_now()}｜来源：本机 dreams/chapters/ 下该日期两台章节 + 两边 journal 当日条目。",
+        ">",
+        "> **manifest**",
+        "",
+        f"- 本次折入：{names(fold)}",
+        (f"- **缺章**：{names(missing)}（用现有的收口；缺的那台到了以后补收口只折它）" if missing
+         else "- 缺章：无（两台齐）"),
+        f"- 已收口、本次不再折入：{names([m for m in MACHINE_NAMES if m in found and m not in fold])}",
+        "",
+        "## 路径表（收口会话按这里定位与写产出）",
+        "",
+        f"- 备料包：`{consolidate_input_path(home, date)}`",
+        f"- 暂存区（三样产出到这里）：`{home / 'dreaming' / STAGING_DIRNAME / date}/`",
+        f"- dreams 正式目录：`{home / 'dreams'}/`（SYNTHESIS.md、repair/、archive/）",
+        f"- 章节目录：`{chapters_dir(home)}/`（consolidated.json 在这里）",
+        _mode_line(home, date),
+        f"- journal：`{home / 'dreaming' / 'journal.jsonl'}`（通气候选事实用 dreaming_record 工具写，只写本机）",
+        "",
+        "---",
+        "",
+    ]
+    for m in fold:
+        text = found[m].read_text(encoding="utf-8", errors="replace")
+        lines += [f"## 章节 · {m}（{found[m].name}，{found[m].stat().st_size} B）", "",
+                  text.rstrip("\n"), ""]
+    for label, entries in journal_sections:
+        lines += [f"## 当日通气 · {label}（{len(entries)} 条）", ""]
+        lines += entries or ["（无）"]
+        lines.append("")
+    lines += _render_promotion_section(promos, puc, pcd, pcs)
+    return "\n".join(lines)
+
+
+def _mark_consolidated(home: Path, date: str) -> list[str]:
+    """After a successful ``dream_commit``: fold the chapters named in the day's
+    manifest into ``consolidated.json`` (union, idempotent). No manifest → a
+    plain (non-consolidate) commit, nothing to mark."""
+    mpath = manifest_path(home, date)
+    if not mpath.is_file():
+        return []
+    manifest = _load_json(mpath, {}, home)
+    folds = manifest.get("fold") if isinstance(manifest, dict) else None
+    machines = [str(x.get("machine")) for x in (folds or []) if isinstance(x, dict)]
+    machines = [m for m in machines if m in MACHINE_NAMES]
+    if not machines:
+        return []
+    consolidated = load_consolidated(home)
+    record = consolidated.get(date) if isinstance(consolidated.get(date), dict) else {}
+    merged = sorted(set(record.get("machines", [])) | set(machines))
+    consolidated[date] = {"machines": merged, "missing": manifest.get("missing", []),
+                         "consolidated_at": _now()}
+    cpath = consolidated_path(home)
+    cpath.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cpath.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(consolidated, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, cpath)  # 幂等锚点，原子落盘
+    _log(home, f"consolidated date={date} +{machines} -> {merged}")
+    return machines
