@@ -13,9 +13,58 @@
 
 <img src="docs/assets/banner.png" alt="dreamory banner" width="100%" />
 
-## 三档能力对照表
+## 它是什么
 
-同一套 `core/` 核心能力，按宿主接入方式分三档；能力差异如实列出，降级点不藏：
+`dreamory` 是一个把「长期记忆」做成「夜间做梦」的记忆层：
+
+- **白天**：逐轮捕获对话原文、跨会话记事、醒时按关键词检索原文，把散落的理解沉淀下来；
+- **夜间**：由确定性代码把当天素材备料（合并、去重、算强度、对账），一场「梦」据此动笔写日记 / 修复台账 / 综合稿，最后由关卡（白名单 + 硬顶 + 结构体检）把关后才提交进正式记忆。
+
+它不是「自动记录一切的机器人」，而是**把记忆的写入做成有出处的、可审计的流水线**：每一层产物都能回溯到原始会话，每一次写入都经过关卡。
+
+## 为什么不一样
+
+1. **原始会话只读**——原始记录永不修改，所有上层产物都能从它重建。
+2. **产物只写新文件，不原地改**——每次改动前先归档，版本只增不毁。
+3. **不自动删除记忆**——降权只打标记，删除只能经「提名 → 关卡生效」。
+4. **只列不裁**——对账与降权都只给建议，裁决权在使用者。
+5. **能力降级如实写**——每一档适配层缺什么就写什么，不夸大。
+
+## 快速开始
+
+```bash
+# 安装（core + MCP / hooks 两个适配层）
+pip install dreamory
+
+# MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
+uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
+```
+
+- hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
+- 原生记忆提供方档：以 Hermes `MemoryProvider`（`adapters/hermes/`）为参考实现，宿主每轮自动递送与捕获，能力最完整；其他支持外置记忆接口的 Agent（如 DeepSeek Harness 等）只需在 `adapters/` 下新增一层薄翻译壳映射到 `core.*` 即可接入。
+- MCP 档把 `core/` 的五个核心能力暴露为标准 MCP 工具/资源，零外部依赖，详见 `adapters/mcp/README.md`。
+
+## 它怎么工作
+
+- **原文层**：每轮对话原文只追加、只读、永不修改，是所有上层产物的源头。
+- **记事层**：跨会话共享的通气日志（fact / decision / fix）；每个会话按自己的水位，只取还没看过的增量。
+- **综合层**：综合稿是唯一装载进新会话的整合产物——新会话醒来时带走的是整理好的理解，而不是原始流水。
+- **做梦层**：夜间备料 → 梦动笔写进暂存区 → 关卡验收后才提交；梦可以提名增删，裁决权不在它手里。做梦还分深浅（full / light / maintenance），按当天的素材量决定这一夜做到多深。
+
+这条流水线对外就是五个核心调用（见下节），签名、参数与返回值见 [`docs/CORE_API.md`](docs/CORE_API.md)。
+
+## 三档怎么选
+
+同一套 `core/` 核心能力，按宿主接入方式分三档：
+
+| 档 | 适合谁 | 代价 |
+| --- | --- | --- |
+| 原生记忆提供方档 `adapters/hermes/`（参考实现：Hermes） | 宿主支持外置记忆提供方 / 生命周期接口，想要逐轮递送 + 自动捕获的完整能力 | 需要宿主提供对应接口 |
+| hooks 档 `adapters/hooks/`（首发 Claude Code） | 带生命周期钩子的宿主 | 只有开场递送；捕获依赖钩子正常触发 |
+| MCP 档 `adapters/mcp/` | 任意 MCP 客户端，想零改造接入 | 拉取式：无自动捕获、无保证送达 |
+
+<details>
+<summary>完整能力对照表（点开）</summary>
 
 | 能力 | 原生记忆提供方档 `adapters/hermes/`（参考实现：Hermes） | hooks 档 `adapters/hooks/`（首发 Claude Code） | MCP 档 `adapters/mcp/` |
 | --- | --- | --- | --- |
@@ -27,45 +76,9 @@
 | 醒时原文检索（`dreaming_search`） | ✅ 宿主注册工具直通 | ⚠️ 靠 agent 主动调（建议搭配 MCP 档） | ✅ 工具 `dreaming_search`（agent 主动调） |
 | 夜间做梦 | ✅ 服务端定时任务触发 | ⚠️ 需独立定时任务或服务端触发 | ✅ 工具 `dreaming_run_dream` 服务端独立跑（夜间自动仍需外部调度） |
 | 适用宿主 | 支持外置记忆提供方 / 生命周期接口的 Agent（参考实现：Hermes；可扩展至 DeepSeek Harness 等） | Claude Code 等带生命周期钩子的宿主 | 任意 MCP 客户端（Claude Code / Codex / Gemini CLI / Cursor） |
-| 降级点 | —（完整能力） | 无逐轮递送、记事/检索靠主动调、捕获依赖钩子正常触发 | 拉取式、无自动原文捕获、无保证送达（详见下文两节降级说明） |
+| 降级点 | —（完整能力） | 无逐轮递送、记事/检索靠主动调、捕获依赖钩子正常触发 | 拉取式、无自动原文捕获、无保证送达（详见下文降级说明） |
 
-五个核心调用（存原文 / 记事 / 取递送 / 检索 / 跑梦）的签名、参数与返回值见 [`docs/CORE_API.md`](docs/CORE_API.md)。
-
-## 它是什么
-
-`dreaming` 是一个把「长期记忆」做成「夜间做梦」的记忆层：
-
-- **白天**：逐轮捕获对话原文、跨会话记事、醒时按关键词检索原文，把散落的理解沉淀下来；
-- **夜间**：由确定性代码把当天素材备料（合并、去重、算强度、对账），一场「梦」据此动笔写日记 / 修复台账 / 综合稿，最后由关卡（白名单 + 硬顶 + 结构体检）把关后才提交进正式记忆。
-
-它不是「自动记录一切的机器人」，而是**把记忆的写入做成有出处的、可审计的流水线**：每一层产物都能回溯到原始会话，每一次写入都经过关卡。
-
-## 核心设计原则
-
-1. **原始会话只读**——原始记录永不修改，所有上层产物都能从它重建。
-2. **产物只写新文件，不原地改**——每次改动前先归档，版本只增不毁。
-3. **不自动删除记忆**——降权只打标记，删除只能经「提名 → 关卡生效」。
-4. **只列不裁**——对账与降权都只给建议，裁决权在使用者。
-5. **能力降级如实写**——每一档适配层缺什么就写什么，不夸大。
-
-## 安装与三档接入
-
-```bash
-# 0) pip 安装（装 core + MCP / hooks 两个适配层）
-pip install dreamory
-
-# 1) MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
-uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
-
-# 2) hooks 档：一键安装到 Claude Code 生命周期钩子
-python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>
-
-# 3) 原生记忆提供方档（以 Hermes 为参考实现，见 adapters/hermes/plugin.yaml）
-```
-
-- MCP 档把 `core/` 的五个核心能力暴露为标准 MCP 工具/资源，零外部依赖。详见 `adapters/mcp/README.md`。
-- hooks 档把开场递送与结束捕获接到 `SessionStart` / `Stop` 钩子，一键安装/卸载。详见 `adapters/hooks/README.md`。
-- 原生记忆提供方档以 Hermes `MemoryProvider`（`adapters/hermes/`）为参考实现，宿主每轮自动递送与捕获，能力最完整；其他支持外置记忆接口的 Agent（如 DeepSeek Harness 等）只需在 `adapters/` 下新增一层薄翻译壳映射到 `core.*` 即可接入。
+</details>
 
 ## 五个核心调用速览
 
@@ -115,10 +128,6 @@ python -m examples.nightly_dream_demo
 
 `core/` 零外部依赖、零宿主依赖：纯标准库即可独立 `import core`。测试覆盖核心业务、架构边界（core 零宿主依赖）、三档适配层端到端与打包分发验收。
 
-## 许可证
-
-[MIT](LICENSE)
-
 ## 隐私与安全
 
 记忆内容可能含个人信息。本项目的设计约束是：
@@ -130,18 +139,28 @@ python -m examples.nightly_dream_demo
 
 发现安全问题请见 [`SECURITY.md`](SECURITY.md)。
 
-## ⚠️ hooks 档能力降级说明（如实）
+## 能力降级说明（如实）
 
-与 Hermes 宿主内的 provider 相比，hooks 档有这些降级，接入前务必知晓：
+与参考实现（原生记忆提供方档）相比，另两档缺什么在这里一次说清，接入前务必知晓：
+
+<details>
+<summary>hooks 档：三条降级</summary>
 
 1. **逐轮递送没有**：只在 `SessionStart` 开场递送一次，会话中途的更新不会自动逐轮推送；
 2. **记事靠 agent 主动写**：hooks 只在结束时写机械 `session_end`，跨会话记事与醒时检索仍需 agent 主动调用工具（建议搭配 `adapters/mcp/`）；
 3. 原文捕获依赖 `Stop` 钩子正常触发与宿主 transcript 格式，进程强杀/崩溃可能漏轮；夜间做梦需独立定时任务或服务端触发。
 
-## ⚠️ MCP 档能力降级说明（如实）
+</details>
 
-与 Hermes 宿主内的 provider 相比，MCP 档有三条降级，接入前务必知晓：
+<details>
+<summary>MCP 档：三条降级</summary>
 
 1. **拉取式**：无逐轮 `prefetch` 钩子，递送靠 MCP 资源暴露 + agent 主动拉取；
 2. **无自动原文捕获**：宿主不会每轮结束自动把原文写入 raw，需 agent 主动调用 `dreaming_save_turn` 或外部导入；
 3. **无保证送达**：不保证每轮自动看到最新综合稿与跨会话记事；记事（`dreaming_record`）与检索（`dreaming_search`）均靠 agent 主动调用工具。
+
+</details>
+
+## 许可证
+
+[MIT](LICENSE)

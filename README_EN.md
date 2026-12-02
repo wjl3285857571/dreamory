@@ -13,9 +13,58 @@
 
 <img src="docs/assets/banner.png" alt="dreamory banner" width="100%" />
 
-## Three Adapter Tiers
+## What It Is
 
-A single host-agnostic `core/` engine exposed across three adapter tiers, with trade-offs documented honestly:
+`dreamory` is a memory layer that turns long-term memory into nightly dreaming:
+
+- **Daytime**: append-only raw turn capture, cross-session journal notes, and read-only keyword search over raw history;
+- **Nighttime**: deterministic code prepares the day's material (merge, dedupe, memory strength, reconciliation candidates, dream-depth classification), a "dream" writes the diary, repair ledger and synthesis into a staging area, and a deterministic gate (whitelists, size caps, structural checks, protected `pinned` entries) validates everything before it is committed into official memory.
+
+It is not a "record everything automatically" bot: **memory writes are a sourced, auditable pipeline** — every layer traces back to the raw sessions it came from, and every write passes the gate.
+
+## Why It's Different
+
+1. **Raw sessions are read-only** — original transcripts are never modified; all upper layers can be rebuilt from them.
+2. **Write new files, never overwrite in place** — previous `SYNTHESIS.md` versions are archived before modification.
+3. **No silent deletion** — low-strength entries are only nominated for demotion (`demote` marks without deleting).
+4. **List without judging** — reconciliation and demotion nominate candidates; the user keeps final authority.
+5. **Honest capability tiers** — adapter limitations are explicitly documented.
+
+## Quickstart
+
+```bash
+# Install core + MCP / hooks adapters
+pip install dreamory
+
+# MCP tier: one command (Claude Code / Codex / Gemini CLI / Cursor, any MCP client)
+uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
+```
+
+- hooks tier: one-command install into Claude Code lifecycle hooks: `python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>` — see `adapters/hooks/README.md`.
+- Native MemoryProvider tier: the Hermes adapter (`adapters/hermes/`) is the reference implementation, with per-turn delivery and capture by the host — the fullest capability. Any other agent with a memory-provider interface only needs a thin translation shell under `adapters/` mapping to `core.*`.
+- The MCP tier exposes the five core capabilities as standard MCP tools/resources with zero external dependencies — see `adapters/mcp/README.md`.
+
+## How It Works
+
+- **Raw layer**: every turn is appended to raw storage — append-only, read-only, never modified; the source every upper layer is rebuilt from.
+- **Journal layer**: a cross-session operational log (`fact` / `decision` / `fix`); each session reads only the entries past its own watermark.
+- **Synthesis layer**: the synthesis is the only consolidated product loaded into a new session — a session wakes up carrying consolidated understanding, not raw transcripts.
+- **Dream layer**: at night, deterministic prep → the dream writes into staging → the gate validates before committing. The dream may nominate additions and removals; final authority is not its own. Dreams are graded by depth (`full` / `light` / `maintenance`) according to how much material the day produced.
+
+This pipeline surfaces as five core operations (next section); signatures, arguments, and return schemas live in [`docs/CORE_API.md`](docs/CORE_API.md).
+
+## Which Tier?
+
+One host-agnostic `core/` engine, three adapter tiers:
+
+| Tier | Best for | Cost |
+| --- | --- | --- |
+| Native provider `adapters/hermes/` (ref: Hermes) | Hosts with a memory-provider / lifecycle interface that want per-turn delivery + automatic capture | Requires the host interface |
+| hooks `adapters/hooks/` (Claude Code first) | Hosts with lifecycle hooks | Session-start delivery only; capture depends on hooks firing |
+| MCP `adapters/mcp/` | Any MCP client, zero host changes | Pull-based: no automatic capture, no guaranteed delivery |
+
+<details>
+<summary>Full capability comparison (click to expand)</summary>
 
 | Capability | Native Provider `adapters/hermes/` (Ref: Hermes) | hooks Tier `adapters/hooks/` (Claude Code) | MCP Tier `adapters/mcp/` |
 | --- | --- | --- | --- |
@@ -29,35 +78,7 @@ A single host-agnostic `core/` engine exposed across three adapter tiers, with t
 | Target hosts | Agents with native memory-provider hooks (Ref: Hermes; extensible to DeepSeek Harness, etc.) | Claude Code and hook-capable hosts | Any MCP client (Claude Code / Codex / Gemini CLI / Cursor) |
 | Trade-offs | — (Full capability) | No per-turn push; capture depends on `Stop` hook | Pull-based; no auto raw capture |
 
-See [`docs/CORE_API.md`](docs/CORE_API.md) for signatures, arguments, and return schemas of the five core operations.
-
-## How It Works
-
-- **Daytime**: Append-only raw turn capture, cross-session journal notes, and read-only keyword search over raw history.
-- **Nighttime**: Deterministic `dream_prep` merges/dedupes turns, computes memory strength & reconciliation candidates, and classifies dream depth (`full` / `light` / `maintenance`). An LLM writes to a staging directory (`dream_staging/`), and deterministic `dream_commit` validates whitelists, size caps, index-to-body integrity, protected (`pinned`) entries, and repair ledger state transitions before committing.
-
-## Core Design Principles
-
-1. **Raw sessions are read-only** — original transcripts are never modified; all upper layers can be rebuilt from them.
-2. **Write new files, never overwrite in place** — previous `SYNTHESIS.md` versions are archived before modification.
-3. **No silent deletion** — low-strength entries are only nominated for demotion (`demote` marks without deleting).
-4. **List without judging** — reconciliation and demotion nominate candidates; the user keeps final authority.
-5. **Honest capability tiers** — adapter limitations are explicitly documented.
-
-## Installation & Quickstart
-
-```bash
-# 0) Install core + MCP / hooks adapters
-pip install dreamory
-
-# 1) MCP tier (Claude Code / Codex / Gemini CLI / Cursor)
-uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
-
-# 2) hooks tier (Claude Code SessionStart / Stop)
-python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>
-
-# 3) Native MemoryProvider tier (Hermes reference in adapters/hermes/plugin.yaml)
-```
+</details>
 
 ## Five Core Operations
 
@@ -104,6 +125,39 @@ python -m examples.minimal_demo
 # Run nightly dream pipeline demo
 python -m examples.nightly_dream_demo
 ```
+
+## Privacy & Security
+
+Memory content may contain personal information. The project's design constraints:
+
+- **Raw sessions are read-only**: captured transcripts are never modified in place;
+- **Data stays local**: everything lands under `<YOUR_DREAMING_HOME>` by default; nothing is uploaded anywhere;
+- **No personal data in this repo**: no real paths, accounts, or keys in code or docs;
+- **Journal red line**: `dreaming_record` is hard-coded in its tool description — never record credentials, keys, passwords, tokens, cookies, or personal information.
+
+For security issues, see [`SECURITY.md`](SECURITY.md).
+
+## Tier Trade-offs (stated honestly)
+
+Compared with the reference implementation (the native provider tier), here is exactly what the other two tiers give up — read before adopting:
+
+<details>
+<summary>hooks tier: three trade-offs</summary>
+
+1. **No per-turn delivery**: delivery happens once at `SessionStart`; mid-session updates are not pushed turn by turn;
+2. **Journal depends on the agent**: hooks only write a mechanical `session_end`; cross-session journal notes and awake search still need the agent to call the tools (pair with `adapters/mcp/`);
+3. Raw capture depends on the `Stop` hook firing normally and on the host's transcript format — a hard kill or crash can lose turns; nightly dreaming needs an external scheduler or server trigger.
+
+</details>
+
+<details>
+<summary>MCP tier: three trade-offs</summary>
+
+1. **Pull-based**: no per-turn `prefetch` hook; delivery is exposed as MCP resources and pulled by the agent;
+2. **No automatic raw capture**: the host does not write each turn into raw — the agent must call `dreaming_save_turn`, or turns must be imported externally;
+3. **No guaranteed delivery**: nothing guarantees the agent sees the latest synthesis and journal every turn; `dreaming_record` and `dreaming_search` are both agent-initiated.
+
+</details>
 
 ## License
 
