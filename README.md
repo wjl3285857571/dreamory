@@ -161,6 +161,10 @@ python -m examples.nightly_dream_demo
 
 </details>
 
+## 反馈与漏洞报告
+
+有漏洞或建议，欢迎发邮件到 **wjl3285857571@gmail.com**。安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告，不要开公开 issue。
+
 ## 许可证
 
 [MIT](LICENSE)

@@ -159,6 +159,10 @@ Compared with the reference implementation (the native provider tier), here is e
 
 </details>
 
+## Feedback & Security Reports
+
+Found a vulnerability or have a suggestion? Email me at **wjl3285857571@gmail.com**. For security issues, please report privately as described in [`SECURITY.md`](SECURITY.md) instead of opening a public issue.
+
 ## License
 
 [MIT](LICENSE)
