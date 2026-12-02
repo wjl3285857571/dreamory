@@ -7,7 +7,7 @@
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                     宿主（三档接入，任选其一）                 │
-│   原生提供方档(参考:Hermes)  hooks 档(Claude Code)   MCP 档    │
+│   原生 API 档(示例:Hermes)   hooks 档(Claude Code)   MCP 档    │
 │   adapters/hermes/         adapters/hooks/       adapters/mcp/ │
 └───────────────────────────┬─────────────────────────────────┘
                             │ 薄壳翻译，业务全委托 core
@@ -80,7 +80,7 @@
 
 | 适配层 | 形态 | 宿主 | 委托 |
 | --- | --- | --- | --- |
-| `adapters/hermes/` | 原生记忆提供方协议（12 个方法） | Hermes（参考实现，可扩展至 DeepSeek Harness 等外置记忆宿主） | `core.*` |
+| `adapters/hermes/` | 原生记忆提供方协议（12 个方法） | 支持原生记忆提供方 API 的宿主（示例实现：Hermes；可扩展至 DeepSeek Harness 等） | `core.*` |
 | `adapters/hooks/` | `SessionStart` / `Stop` 生命周期钩子 | Claude Code 等 | `core.*` |
 | `adapters/mcp/` | MCP 工具 / 资源（stdio JSON-RPC 2.0） | 任意 MCP 客户端 | `core.*` |
 

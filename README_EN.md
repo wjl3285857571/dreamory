@@ -75,7 +75,7 @@ One host-agnostic `core/` engine, three adapter tiers:
 | Cross-session journal (`dreaming_record`) | ✅ Direct host tool | ⚠️ Agent-initiated (pair with MCP tier) | ✅ `dreaming_record` tool |
 | Awake raw search (`dreaming_search`) | ✅ Direct host tool | ⚠️ Agent-initiated (pair with MCP tier) | ✅ `dreaming_search` tool |
 | Nightly dreaming | ✅ Scheduled server task | ⚠️ External scheduler / server trigger | ✅ `dreaming_run_dream` tool (external cron for nightly auto) |
-| Target hosts | Agents with native memory-provider hooks (Ref: Hermes; extensible to DeepSeek Harness, etc.) | Claude Code and hook-capable hosts | Any MCP client (Claude Code / Codex / Gemini CLI / Cursor) |
+| Target hosts | Agents with native memory-provider hooks (example: Hermes; extensible to DeepSeek Harness, etc.) | Claude Code and hook-capable hosts | Any MCP client (Claude Code / Codex / Gemini CLI / Cursor) |
 | Trade-offs | — (Full capability) | No per-turn push; capture depends on `Stop` hook | Pull-based; no auto raw capture |
 
 </details>

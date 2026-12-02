@@ -46,10 +46,16 @@ PUBLIC_SOURCE_PATHS = [
 ]
 
 
+# 维护者主动公开的联系邮箱（README / SECURITY.md 的反馈入口），不算敏感命中
+PUBLIC_CONTACT_ALLOWLIST = {"wjl3285857571@gmail.com"}
+
+
 def _hits_in_text(text: str):
     hits = []
     for name, pat in SENSITIVE_PATTERNS.items():
         for m in pat.finditer(text):
+            if name == "email" and m.group(0) in PUBLIC_CONTACT_ALLOWLIST:
+                continue
             hits.append((name, m.group(0)))
     return hits
 
@@ -121,12 +127,12 @@ def test_minimal_demo_le30_lines_and_runs():
 
 
 # ---------------------------------------------------------------------------
-# 3. README 首屏三档对照表 + 降级点 + 五个核心调用文档
+# 3. README 三档对照表（折叠全文） + 降级点 + 五个核心调用文档
 # ---------------------------------------------------------------------------
 
 def test_readme_comparison_table_and_api_docs():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "三档能力对照表" in readme
+    assert "完整能力对照表" in readme
     for tier in ("adapters/hermes/", "adapters/hooks/", "adapters/mcp/"):
         assert tier in readme
     for marker in ("逐轮递送", "开场递送", "自动原文捕获", "保证送达",

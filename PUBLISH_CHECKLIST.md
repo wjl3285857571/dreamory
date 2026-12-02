@@ -37,7 +37,7 @@ PY
 ## 1. 建仓（GitHub 网页）
 
 1. 登录 GitHub → New repository。
-2. 名字：`dreamory`；描述一句话：「会做梦的记忆提供方（原生 / MCP / hooks 三档接入）」。
+2. 名字：`dreamory`；描述一句话：「会做梦的记忆提供方（原生 API / MCP / hooks 三档接入）」。
 3. 可见性：**Public**。
 4. **不要勾**「Add a README file」「Add .gitignore」「Choose a license」——本地已有这三样，勾了会冲突。
 5. Create repository。
@@ -93,7 +93,7 @@ sdist 白名单只含 `core` / `adapters` / `examples` / `docs/CORE_API.md`。
 ## 6. 社区宣传素材（只给建议，不代发）
 
 - **一句话简介**：「一个会做梦的记忆层：白天记原文、夜间做一场梦、关卡把关提交。」
-- **首屏图**：截 README 开头的三档能力对照表（Hermes 原生 / hooks / MCP），配一句
+- **首屏图**：截 README 开头的三档能力对照表（原生 API / hooks / MCP），配一句
   「同一套 core，三种宿主，降级点如实标」。
 - **发布渠道建议**：README 首屏 + Release 正文 + 相关社区（如 Hermes / Claude Code / MCP
   相关讨论区）。文案自拟，**发布动作由你本人执行**，这里不代发。

@@ -75,7 +75,7 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 | 跨会话记事（`dreaming_record`） | ✅ 宿主注册工具直通 | ⚠️ 靠 agent 主动写（建议搭配 MCP 档） | ✅ 工具 `dreaming_record`（agent 主动调） |
 | 醒时原文检索（`dreaming_search`） | ✅ 宿主注册工具直通 | ⚠️ 靠 agent 主动调（建议搭配 MCP 档） | ✅ 工具 `dreaming_search`（agent 主动调） |
 | 夜间做梦 | ✅ 服务端定时任务触发 | ⚠️ 需独立定时任务或服务端触发 | ✅ 工具 `dreaming_run_dream` 服务端独立跑（夜间自动仍需外部调度） |
-| 适用宿主 | 支持外置记忆提供方 / 生命周期接口的 Agent（参考实现：Hermes；可扩展至 DeepSeek Harness 等） | Claude Code 等带生命周期钩子的宿主 | 任意 MCP 客户端（Claude Code / Codex / Gemini CLI / Cursor） |
+| 适用宿主 | 支持外置记忆提供方 / 生命周期接口的 Agent（示例实现：Hermes；可扩展至 DeepSeek Harness 等） | Claude Code 等带生命周期钩子的宿主 | 任意 MCP 客户端（Claude Code / Codex / Gemini CLI / Cursor） |
 | 降级点 | —（完整能力） | 无逐轮递送、记事/检索靠主动调、捕获依赖钩子正常触发 | 拉取式、无自动原文捕获、无保证送达（详见下文降级说明） |
 
 </details>

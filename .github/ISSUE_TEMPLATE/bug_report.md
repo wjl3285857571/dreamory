@@ -15,7 +15,7 @@ assignees: ""
 - 版本：`python -c "import importlib.metadata; print(importlib.metadata.version('dreamory'))"` 或本仓库的 `pyproject.toml` 版本号
 - Python 版本：`python --version`
 - 操作系统：
-- 接入档位：Hermes 原生 / hooks / MCP（删掉不相关）
+- 接入档位：原生 API（如 Hermes）/ hooks / MCP（删掉不相关）
 
 ## 复现步骤
 
