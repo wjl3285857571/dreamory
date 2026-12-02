@@ -1,7 +1,7 @@
-"""契约测试 · 项七：做梦深浅分级（dream_prep 输出当夜素材量分级 + 关卡按级别验收）。
+"""契约测试：做梦深浅分级（dream_prep 输出当夜素材量分级 + 关卡按级别验收）。
 
-口径参照 docs/TASK-evolution-batch2.md §七。所有用例在隔离 HERMES_HOME（pytest tmp_path）
-下运行，绝不触碰生产 ~/.hermes。素材量口径 = 保留轮数（turns_kept，去重后）。
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产 ~/.hermes。
+素材量口径 = 保留轮数（turns_kept，去重后）或保留字数（chars_kept，去重后）。
 """
 
 from __future__ import annotations
@@ -185,3 +185,27 @@ def test_config_backfills_level_keys(home):
     assert err == ""
     assert cfg["dream_full_turns_threshold"] == 5
     assert cfg["dream_lean_streak_threshold"] == 3
+
+
+# 回归：旧账维护夜允许无 changes.json（或 ops 为空数组），只交 diary + repair
+def test_maintenance_gate_allows_no_synthesis_changes(home):
+    _set_prior_lean_days(home, "2026-11-28", "2026-11-29")
+    _write_raw(home, "local-mmmmmmmm", [(f"{DATE}T09:00:00+08:00", "u", "a")])
+    dream_prep(DATE, home=home)
+    s = _staging(home)
+    (s / "diary.md").write_text(f"# {DATE} · 旧账维护\n\n> 轮次 1\n", encoding="utf-8")
+    (s / "repair.md").write_text(STAGE_LEDGER, encoding="utf-8")
+    res = dream_commit(DATE, home=home)
+    assert res["ok"] is True, res
+    assert not (home / "dreams" / "SYNTHESIS.md").exists()
+
+
+# 回归：轮数不足 5 轮但保留字数 ≥ 2000 字时，仍判定为完整梦
+def test_level_full_when_chars_abundant(home):
+    _write_raw(home, "local-cccccccc", [
+        (f"{DATE}T09:00:00+08:00", "需求分析", "x" * 2100),
+    ])
+    result = dream_prep(DATE, home=home)
+    assert result["level"] == "full"
+    assert result["turns_kept"] == 1
+    assert result["chars_kept"] >= 2000

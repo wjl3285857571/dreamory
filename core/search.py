@@ -1,6 +1,6 @@
-"""醒时原文检索工具（项六）：只读检索 dreaming 原文。
+"""醒时原文检索工具：只读检索 dreaming 原文。
 
-Contract (docs/TASK-evolution-batch2.md §六):
+Contract:
 - 按关键词 + 时间范围搜本机：
   - ``dreaming/raw/*.jsonl``（本机会话原文）
   - ``dreaming/raw-peer/*.jsonl``（peer 同步来的副本）
@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from .strength import journal_key  # 项二：journal 命中带稳定 key，供强度账记「被用」
+from .strength import journal_key  # journal 命中带稳定 key，供强度账记「被用」
 
 TOOL_NAME = "dreaming_search"
 
@@ -31,7 +31,7 @@ RAW_PEER_DIRNAME = "raw-peer"
 JOURNAL_FILENAME = "journal.jsonl"
 PEER_JOURNAL_FILENAME = "journal-peer.jsonl"
 
-# 双限初值（实现方提案，小默定）：
+# 双限默认值：
 DEFAULT_MAX_RESULTS = 20   # 单次返回条数上限
 DEFAULT_MAX_CHARS = 8000   # 单次返回片段总字符上限
 # 每条命中的片段在首个命中词前后各保留的上下文字符数
@@ -299,7 +299,7 @@ class RawSearch:
                 "session_id": str(obj.get("session_id") or ""),
                 "ts": str(obj.get("ts") or ""),
                 "type": str(obj.get("type") or ""),
-                "key": journal_key(obj),  # 项二：稳定标识，供强度账记「被用」
+                "key": journal_key(obj),  # 稳定标识，供强度账记「被用」
                 "turn": None,
                 "field": "text",
                 "snippet": _snippet(content, terms[0]),

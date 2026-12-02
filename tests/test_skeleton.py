@@ -104,7 +104,7 @@ def test_sync_turn_writes_raw_not_log(home, provider):
     assert md_files == []
 
 
-# 8. get_tool_schemas() 返回 dreaming_record + dreaming_search（项六新增检索工具）
+# 8. get_tool_schemas() 返回 dreaming_record + dreaming_search
 def test_tool_schemas_dreaming_record(provider):
     schemas = provider.get_tool_schemas()
     assert {s["name"] for s in schemas} == {"dreaming_record", "dreaming_search"}

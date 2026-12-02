@@ -1,4 +1,4 @@
-"""演化批次一 · 项三：综合稿增量编辑（变更单）+ 深梦兜底（docs/TASK-evolution-batch1.md §三）。
+"""综合稿增量编辑（变更单）+ 深梦兜底契约测试。
 
 - 常规夜 staging 放 ``changes.json``（add / modify / demote，每条带理由与出处），以现行综合稿为底
   应用，再对整份综合稿体检（上限 / 索引区与正文一一对应 / 受保护条目完整），一项不过整单拒收；
@@ -434,13 +434,13 @@ def test_prep_input_states_the_synthesis_channel(home):
     assert dream_prep(DATE, home=home)["ok"] is True
     text = (home / "dreaming" / "dream_input" / f"{DATE}.md").read_text(encoding="utf-8")
     assert "- 综合稿通道：**整份（深梦：定量：示例）**——写 `SYNTHESIS.md`" in text
-    assert text.count("- 综合稿通道：") == 1  # 恰好一条通道行（项七分级节只作引用，不算通道行）
+    assert text.count("- 综合稿通道：") == 1  # 恰好一条通道行（分级节只作引用，不算通道行）
 
 
 def _write_raw(home: Path) -> None:
     path = home / "dreaming" / "raw" / "local-aaaaaaaa1111.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    # 5 轮（丰盛=完整梦），让「综合稿通道」行反映 dream_mode（增量/整份）而非项七的素材量级别
+    # 5 轮（丰盛=完整梦），让「综合稿通道」行反映 dream_mode（增量/整份）而非素材量级别
     lines = []
     for i in range(5):
         lines.append(json.dumps({"v": 1, "type": "turn", "ts": f"{DATE}T09:0{i}:00+08:00",

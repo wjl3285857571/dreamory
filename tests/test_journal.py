@@ -1,6 +1,6 @@
 """Contract tests for the cross-session journal (phase 4).
 
-口径参照 docs/TASK-phase4.md 交付物 6（9 条编号契约）+ 配置回填。所有用例在
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产目录。
 隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产 ``~/.hermes``。
 """
 
@@ -232,6 +232,6 @@ def test_state_file_separate_from_prefetch_state(home):
     ps = json.loads((home / "dreaming" / "prefetch_state.json").read_text(encoding="utf-8"))
     assert "offset" not in json.dumps(ps)
     js = _state(home)
-    # 阶段 6c：水位按文件分开记——本机 offset + peer peer_offset（旧记录只有 offset）
+    # 水位按文件分开记——本机 offset + peer peer_offset（旧记录只有 offset）
     assert set(js["writer"]) == {"offset", "peer_offset"}
     assert js["writer"] == {"offset": 1, "peer_offset": 0}

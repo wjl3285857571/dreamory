@@ -1,12 +1,12 @@
-"""记忆强度账与降权提名（项二）。
+"""记忆强度账与降权提名。
 
 旁路文件 ``dreams/strength.json`` 记录综合稿条目与 journal 条目的
 ``last_used`` / ``use_count`` / ``first_seen``，**绝不写进综合稿 / 台账正文**。
 
 「被用」来源：① prefetch 递送（journal 逐条、SYNTHESIS 整份全部条目）
-            ② 原文检索命中（journal 条目，见 plugin/search.py）。
+            ② 原文检索命中（journal 条目，见 core/search.py）。
 
-衰减公式（实现方提案，小默定）：
+衰减公式：
     strength = (use_count + 1) * 0.5 ** (age_days / half_life_days)
     age_days = max(0, (now - ref_ts).total_seconds() / 86400)
     ref_ts   = last_used（有过使用）否则 first_seen（入账基线）
@@ -15,7 +15,7 @@
 
 红线：本模块只有**计算权与旁路记账权**，没有任何删改综合稿 / 台账正文的路径。
 降权提名只是「提名记录」；疑似红线内容（config 键 ``red_line_patterns``，
-默认空，待小默定词表）→ 只提名留人工审（action=manual_review），不直接降。
+默认空，按需在 config 中配置词表）→ 只提名留人工审（action=manual_review），不直接降。
 
 No threads; pure file work on the caller's thread. Public methods never raise.
 """
@@ -38,7 +38,7 @@ PEER_JOURNAL_FILENAME = "journal-peer.jsonl"
 DEFAULT_HALF_LIFE_DAYS = 30
 DEFAULT_DEMOTE_THRESHOLD = 0.5
 
-# 项三：晋升明规则阈值（记事 → 综合稿）——被引用次数 / 跨天天数 / 跨会话数（初值提案，小默定）
+# 晋升明规则阈值（记事 → 综合稿）——被引用次数 / 跨天天数 / 跨会话数
 DEFAULT_PROMOTE_USE_COUNT_THRESHOLD = 2
 DEFAULT_PROMOTE_CROSS_DAY_THRESHOLD = 2
 DEFAULT_PROMOTE_CROSS_SESSION_THRESHOLD = 2
@@ -410,7 +410,7 @@ class StrengthLedger:
 
 
 # ---------------------------------------------------------------------------
-# 项三：晋升明规则（记事 → 综合稿）——只读计算晋升候选，绝不写任何文件
+# 晋升明规则（记事 → 综合稿）——只读计算晋升候选，绝不写任何文件
 # ---------------------------------------------------------------------------
 
 def _journal_objects(home: Path | str) -> list[dict[str, Any]]:
@@ -453,7 +453,7 @@ def promotion_candidates(home: Path | str,
                          cross_day_threshold: int = DEFAULT_PROMOTE_CROSS_DAY_THRESHOLD,
                          cross_session_threshold: int = DEFAULT_PROMOTE_CROSS_SESSION_THRESHOLD,
                          ) -> list[dict[str, Any]]:
-    """晋升提名参考（项三）：扫 journal + journal-peer 的 fact/decision/fix 条目，按归一化
+    """晋升提名参考：扫 journal + journal-peer 的 fact/decision/fix 条目，按归一化
     正文分组，算被引用次数（strength 账 use_count 求和）、跨天天数、跨会话数、日期范围，并给出处
     （session_id / ts）。**只读计算，不写任何文件。** 满足其一可提名：
         ① 被引用次数 ≥ use_count_threshold；

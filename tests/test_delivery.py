@@ -1,6 +1,6 @@
 """Contract tests for SYNTHESIS delivery (phase 3).
 
-口径参照 docs/TASK-phase3.md 交付物 6；所有用例在隔离 HERMES_HOME
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行。
 （pytest tmp_path）下运行，绝不触碰生产 ``~/.hermes``。
 
 状态机口径（同时写进 docs/装载格式-v1.md）：
@@ -186,3 +186,14 @@ def test_sessions_independent(home):
     assert p.prefetch("q", session_id="b") == SYNTHESIS_TEXT
     assert p.prefetch("q", session_id="a") == ""
     assert p.prefetch("q", session_id="b") == ""
+
+
+# 回归：queue_prefetch 预热未消费时不持久化状态，换新进程仍可首递
+def test_queue_prefetch_does_not_persist_before_delivery(home):
+    _write_synthesis(home)
+    p1 = _make_provider(home)
+    p1.queue_prefetch("预热", session_id="s-warm")
+    assert not (home / "dreaming" / "prefetch_state.json").exists()
+    p2 = _make_provider(home)
+    assert p2.prefetch("新进程首递", session_id="s-warm") == SYNTHESIS_TEXT
+    assert (home / "dreaming" / "prefetch_state.json").is_file()

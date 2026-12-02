@@ -17,7 +17,11 @@ import json
 from pathlib import Path
 from typing import Any, Optional
 
-from agent.memory_provider import MemoryProvider
+try:
+    from agent.memory_provider import MemoryProvider
+except ImportError:  # 公开/CI 环境未装 Hermes 宿主时提供最小协议占位基类
+    class MemoryProvider:  # type: ignore[no-redef]
+        pass
 
 from core import config, delivery, journal, search, storage, strength
 
@@ -26,8 +30,8 @@ from core import config, delivery, journal, search, storage, strength
 # per-turn byte difference would break the prompt cache.
 PROMPT_BLOCK = (
     "## 记忆（dreaming）\n"
-    "- 综合（对你的理解）：~/.hermes/dreams/SYNTHESIS.md —— 需要判断我是什么样的人时读\n"
-    "- 通气日志（跨会话事实）：~/.hermes/dreams/journal/ —— 需要知道别的会话发生了什么时读\n"
+    "- 综合（对用户的理解）：<HERMES_HOME>/dreams/SYNTHESIS.md —— 需要判断用户偏好与背景时读\n"
+    "- 通气日志（跨会话事实）：<HERMES_HOME>/dreaming/journal.jsonl —— 需要知道别的会话发生了什么时读\n"
     "- 回答前先查记忆再行动。"
 )
 
@@ -86,7 +90,7 @@ class DreamingMemoryProvider(MemoryProvider):
         if self._home is not None:
             try:
                 from . import session_map  # 惰性导入，避免 python -m 入口重复加载
-                session_map.sync(self._home)  # 项二：state.db → dream_sessions.json（只增不删，静默）
+                session_map.sync(self._home)  # state.db → dream_sessions.json（只增不删，静默）
             except Exception:
                 pass  # 同步失败不阻断会话启动（core 只读 dream_sessions.json 的现状兜底）
         self._storage = storage.RawStorage(self._home or config.hermes_home())
@@ -109,7 +113,7 @@ class DreamingMemoryProvider(MemoryProvider):
             if result.get("ok") and self._strength is not None:
                 hits = [h for h in result.get("results", [])
                         if h.get("kind") in ("journal", "journal_peer")]
-                self._strength.record_search_hits(hits)  # 项二：原文检索命中 = 被用
+                self._strength.record_search_hits(hits)  # 原文检索命中 = 被用
             return json.dumps(result, ensure_ascii=False)
         if self._journal is None:
             return f'{{"ok": false, "error": "unknown tool: {tool_name}"}}'
@@ -131,7 +135,7 @@ class DreamingMemoryProvider(MemoryProvider):
             if synth:
                 parts.append(synth)
                 if self._strength is not None:
-                    self._strength.record_synth_delivery()  # 项二：SYNTHESIS 递送 = 全部条目被用
+                    self._strength.record_synth_delivery()  # SYNTHESIS 递送 = 全部条目被用
         if self._journal is not None:
             parts.append(self._journal.deliver(sid, self._config))
         return "\n\n".join(part for part in parts if part)

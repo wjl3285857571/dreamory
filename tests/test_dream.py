@@ -1,6 +1,6 @@
 """Contract tests for the dreaming pipeline (phase 5): dream_prep / dream_commit.
 
-口径参照 docs/TASK-phase5.md §5（11 条编号契约）。所有用例在隔离 HERMES_HOME
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行。
 （pytest tmp_path）下运行，绝不触碰生产 ``~/.hermes``。
 """
 
@@ -383,7 +383,7 @@ def test_commit_accepts_repair_recurrence_plus_one_after_relapse(home):
     assert result["ok"] is True, result
 
 
-# 结构等价台账当底稿（演化批次一项一：不再读真实镜像，夹具见 tests/repair_fixture.py）。
+# 结构等价台账当底稿（夹具见 tests/repair_fixture.py）。
 # 夹具 2026-11-29 里有纯「开」行、「开 · 已复发」行、「开 · 二次」行，与正本形态一致。
 
 
@@ -489,7 +489,7 @@ def test_prep_excludes_dream_sessions(home):
     assert "梦的独白" not in text and "99999999" not in text
     assert "问题甲" in text
     # state.db 里的 dream-night-* 会话由适配器 session_map 同步进映射（只读查询），
-    # 不再由 dream_prep 直接查库（项二：state.db 抽成注入 core 之外）
+    # 不再由 dream_prep 直接查库（state.db 抽成注入 core 之外）
     db = home / "state.db"
     import sqlite3
     con = sqlite3.connect(db)
@@ -543,7 +543,7 @@ def test_commit_rejects_oversized_diary(home):
     assert any("硬顶" in e for e in result["errors"])
 
 
-# 演化批次一 项二：SYNTHESIS 硬顶 48KB（49,152 B）——恰好 49152 放行，49153 拒收
+# SYNTHESIS 硬顶 48KB（49,152 B）——恰好 49152 放行，49153 拒收
 def _synthesis_of_size(total_bytes: int) -> str:
     head = "# SYNTHESIS 新版\n"
     rest = total_bytes - len(head.encode("utf-8"))
@@ -567,7 +567,7 @@ def test_commit_synthesis_limit_is_49152(home):
     assert (staging / "SYNTHESIS.md").exists()  # 拒收不搬家
 
 
-# 演化批次一 项二：带索引区的样本走 dream_commit 整份通道通过（样本在 docs/samples/，全部虚构）
+# 带索引区的样本走 dream_commit 整份通道通过（样本在 docs/samples/，全部虚构）
 SAMPLE_SYNTHESIS = (REPO_ROOT / "docs" / "samples" / "SYNTHESIS-索引区样本.md").read_text(
     encoding="utf-8")
 
@@ -603,7 +603,7 @@ def test_parse_synthesis_old_format_has_no_index():
 
 
 # ---------------------------------------------------------------------------
-# 阶段 6a-1：计数口径重做——计数 = 发生次数累计，纯「开」即 1 次；状态统一 (kind, count)。
+# 计数口径：计数 = 发生次数累计，纯「开」即 1 次；状态统一 (kind, count)。
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("status, expected", [

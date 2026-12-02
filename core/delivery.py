@@ -1,6 +1,6 @@
-"""SYNTHESIS delivery (phase 3): deterministic per-turn injection via prefetch.
+"""SYNTHESIS delivery: deterministic per-turn injection via prefetch.
 
-Contract (docs/存储格式-v1.md §8 and docs/TASK-phase3.md):
+Contract:
 - deliver the full text of ``<workspace>/SYNTHESIS.md`` (workspace from config)
 - strategy A ``on_change`` (default): send on first sight of a session, or when
   the SYNTHESIS mtime local date is newer, or when the content hash changed;
@@ -108,13 +108,15 @@ class SynthesisDelivery:
         ``prefetch`` reuses it only if the file has not changed since. The
         cached entry is single-use: once ``prefetch`` has returned it, later
         ``prefetch`` calls re-run the authoritative state machine (the entry's
-        decision may no longer hold — the state record now exists).
+        decision may no longer hold — the state record now exists). State is
+        persisted only when ``prefetch`` actually delivers the text.
         """
         try:
-            text, fingerprint = self._prepare(session_id, config)
+            text, fingerprint, pending_record = self._prepare(session_id, config)
             with self._lock:
                 self._prepared[str(session_id or "")] = {
-                    "fingerprint": fingerprint, "text": text, "consumed": False,
+                    "fingerprint": fingerprint, "text": text,
+                    "record": pending_record, "consumed": False,
                 }
         except Exception as exc:
             self._log(f"queue_prefetch failed for session {session_id!r}: {exc!r}")
@@ -129,8 +131,12 @@ class SynthesisDelivery:
                     fingerprint = self._fingerprint(self._synthesis_path(config))
                     if fingerprint is not None and fingerprint == cached["fingerprint"]:
                         cached["consumed"] = True
+                        if cached.get("record") is not None:
+                            self._commit_state(key, cached["record"], len(cached["text"]))
                         return cached["text"]
-            text, _ = self._prepare(session_id, config)
+            text, _, pending_record = self._prepare(session_id, config)
+            if pending_record is not None:
+                self._commit_state(key, pending_record, len(text))
             return text
         except Exception as exc:
             self._log(f"prefetch failed for session {session_id!r}: {exc!r}")
@@ -150,20 +156,20 @@ class SynthesisDelivery:
         except OSError:
             return None
 
-    def _prepare(self, session_id: str, config: dict) -> tuple[str, Optional[tuple[int, int]]]:
-        """Read + hash + state-machine decision. Returns (text_to_send, fingerprint)."""
+    def _prepare(self, session_id: str, config: dict) -> tuple[str, Optional[tuple[int, int]], Optional[dict[str, Any]]]:
+        """Read + hash + state-machine decision (read-only). Returns (text_to_send, fingerprint, pending_record)."""
         path = self._synthesis_path(config)
         fingerprint = self._fingerprint(path)
         try:
             raw = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             self._log(f"SYNTHESIS missing: {path} (returning empty this turn)")
-            return "", fingerprint
+            return "", fingerprint, None
         except (OSError, UnicodeDecodeError) as exc:
             self._log(f"SYNTHESIS unreadable at {path}: {exc!r}")
-            return "", fingerprint
+            return "", fingerprint, None
         if not isinstance(raw, str):  # pragma: no cover - read_text returns str
-            return "", fingerprint
+            return "", fingerprint, None
 
         limit = _int_config(config.get("max_prefetch_chars"), DEFAULT_MAX_PREFETCH_CHARS)
         strategy = coerce_strategy(config.get("prefetch_strategy"))
@@ -171,7 +177,7 @@ class SynthesisDelivery:
         if strategy == STRATEGY_EVERY_TURN:
             text = truncate_for_prefetch(raw, limit)
             self._log(f"send session={session_id!r} strategy=every_turn chars={len(text)} (no state written)")
-            return text, fingerprint
+            return text, fingerprint, None
 
         # on_change: decide against the persisted per-session record.
         date = _local_date(fingerprint[0] / 1e9) if fingerprint else ""
@@ -179,12 +185,28 @@ class SynthesisDelivery:
         record = self._load_state().get(str(session_id or ""))
         if isinstance(record, dict) and record.get("date") == date and record.get("hash") == digest:
             self._log(f"skip session={session_id!r} strategy=on_change date={date} hash={digest} (unchanged)")
-            return "", fingerprint
+            return "", fingerprint, None
         text = truncate_for_prefetch(raw, limit)
-        self._write_state(session_id, {"date": date, "hash": digest, "sent_at": _now()})
-        self._log(f"send session={session_id!r} strategy=on_change date={date} hash={digest} chars={len(text)} "
-                  f"(reason={'first' if record is None else 'date-or-hash-changed'})")
-        return text, fingerprint
+        pending_record = {
+            "date": date,
+            "hash": digest,
+            "sent_at": _now(),
+            "reason": "first" if record is None else "date-or-hash-changed",
+        }
+        return text, fingerprint, pending_record
+
+    def _commit_state(self, session_id: str, pending_record: dict[str, Any], chars: int) -> None:
+        reason = pending_record.get("reason", "first")
+        record = {
+            "date": pending_record["date"],
+            "hash": pending_record["hash"],
+            "sent_at": pending_record["sent_at"],
+        }
+        self._write_state(session_id, record)
+        self._log(
+            f"send session={session_id!r} strategy=on_change date={record['date']} "
+            f"hash={record['hash']} chars={chars} (reason={reason})"
+        )
 
     # -- state file ------------------------------------------------------------
 

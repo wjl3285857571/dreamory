@@ -191,7 +191,7 @@ class DreamingMCPServer:
         if result.get("ok"):
             hits = [h for h in result.get("results", [])
                     if h.get("kind") in ("journal", "journal_peer")]
-            self._strength.record_search_hits(hits)  # 项二：检索命中 = 被用
+            self._strength.record_search_hits(hits)  # 检索命中 = 被用
         return result
 
     def _tool_get_delivery(self, args: dict[str, Any]) -> dict[str, Any]:

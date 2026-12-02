@@ -1,6 +1,6 @@
-"""Raw capture storage (phase 2): append-only jsonl, one file per session.
+"""Raw capture storage: append-only jsonl, one file per session.
 
-Contract (docs/存储格式-v1.md):
+Contract:
 - directory ``<hermes_home>/dreaming/raw/<safe-stem>.jsonl``, one file per session
 - one line per turn + one ``session_end`` line (idempotent) per session
 - append-only; a write failure NEVER propagates into the conversation turn —
@@ -184,6 +184,25 @@ class RawStorage:
             if isinstance(obj, dict) and obj.get("type") == "turn" \
                     and isinstance(obj.get("turn"), int):
                 best = max(best, obj["turn"])
+        if best > 0 or size <= _TAIL_BYTES:
+            return best
+        # 尾部窗口内若未找到有效 turn（例如单轮输出超过 _TAIL_BYTES 被从中间截断），
+        # 回退到逐行流式扫描完整文件，避免重启后 turn 计数归零。
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                for raw_line in fh:
+                    raw_line = raw_line.strip()
+                    if not raw_line:
+                        continue
+                    try:
+                        obj = json.loads(raw_line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("type") == "turn" \
+                            and isinstance(obj.get("turn"), int):
+                        best = max(best, obj["turn"])
+        except OSError:
+            return 0
         return best
 
     def _has_session_end(self, stem: str, session_id: str) -> bool:

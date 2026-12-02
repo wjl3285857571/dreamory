@@ -1,4 +1,4 @@
-"""收尾批次三 · 项二：state.db 抽成注入的契约测试。
+"""state.db 抽成注入适配层的契约测试。
 
 覆盖：适配器 session_map 只读查库 → 写 dream_sessions.json（只增不删）；state.db 缺失
 静默降级；**迁移前后备料排除行为等价**——同一隔离 HOME（造假 state.db + raw），旧实现
@@ -125,7 +125,7 @@ def test_migration_exclusion_equivalence(tmp_path):
 
 
 def test_core_has_no_sqlite_or_state_db_reference():
-    """core/ 源码 grep sqlite3|state.db 零命中（项二验收）。"""
+    """core/ 源码 grep sqlite3|state.db 零命中。"""
     import re
     hits = []
     for p in (REPO_ROOT / "core").rglob("*.py"):

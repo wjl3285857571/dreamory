@@ -1,7 +1,7 @@
-"""契约测试 · 项三：晋升明规则（记事 → 综合稿）。
+"""契约测试：晋升明规则（记事 → 综合稿）。
 
-口径参照 docs/TASK-evolution-batch2.md §三。所有用例在隔离 HERMES_HOME（pytest tmp_path）
-下运行，绝不触碰生产 ~/.hermes。晋升候选计算只读，不写任何文件。
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产 ~/.hermes。
+晋升候选计算只读，不写任何文件。
 """
 
 from __future__ import annotations

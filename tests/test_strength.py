@@ -1,7 +1,6 @@
-"""契约测试 · 项二：记忆强度账与降权提名。
+"""契约测试：记忆强度账与降权提名。
 
-口径参照 docs/TASK-evolution-batch2.md §二。所有用例在隔离 HERMES_HOME
-（pytest tmp_path）下运行，绝不触碰生产 ~/.hermes。
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产 ~/.hermes。
 """
 
 from __future__ import annotations

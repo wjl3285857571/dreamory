@@ -7,8 +7,8 @@
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                     宿主（三档接入，任选其一）                 │
-│   Hermes 原生档      hooks 档（Claude Code）      MCP 档       │
-│   adapters/hermes/   adapters/hooks/            adapters/mcp/ │
+│   原生提供方档(参考:Hermes)  hooks 档(Claude Code)   MCP 档    │
+│   adapters/hermes/         adapters/hooks/       adapters/mcp/ │
 └───────────────────────────┬─────────────────────────────────┘
                             │ 薄壳翻译，业务全委托 core
 ┌───────────────────────────▼─────────────────────────────────┐
@@ -80,9 +80,8 @@
 
 | 适配层 | 形态 | 宿主 | 委托 |
 | --- | --- | --- | --- |
-| `adapters/hermes/` | `MemoryProvider` 协议（12 个方法） | Hermes | `core.*` |
+| `adapters/hermes/` | 原生记忆提供方协议（12 个方法） | Hermes（参考实现，可扩展至 DeepSeek Harness 等外置记忆宿主） | `core.*` |
 | `adapters/hooks/` | `SessionStart` / `Stop` 生命周期钩子 | Claude Code 等 | `core.*` |
 | `adapters/mcp/` | MCP 工具 / 资源（stdio JSON-RPC 2.0） | 任意 MCP 客户端 | `core.*` |
 
-三档都是**薄壳**：只做协议翻译，业务逻辑全部委托 `core.*`，零外部依赖（Hermes 原生档除外，
-它依赖宿主 `agent.memory_provider`，故从 wheel 排除、只随仓库分发）。
+三档都是**薄壳**：只做协议翻译，业务逻辑全部委托 `core.*`，零外部依赖（`adapters/hermes/` 若接入真实 Hermes 宿主则对接其 `agent.memory_provider`，故从 wheel 排除、只随仓库分发；其他支持外置记忆接口的宿主也可仿照它在 `adapters/` 下新增薄翻译层）。

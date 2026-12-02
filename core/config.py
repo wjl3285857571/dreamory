@@ -19,19 +19,19 @@ DEFAULT_LANGUAGE = "zh"
 DEFAULT_PREFETCH_STRATEGY = "on_change"
 DEFAULT_MAX_PREFETCH_CHARS = 40000
 DEFAULT_JOURNAL_MAX_CHARS = 4000
-# 项二：强度账（旁路 strength.json）衰减半衰期 / 降权提名阈值 / 红线词表（默认空，待定）
+# 强度账（旁路 strength.json）衰减半衰期 / 降权提名阈值 / 红线词表（默认空）
 DEFAULT_STRENGTH_HALF_LIFE_DAYS = 30
 DEFAULT_STRENGTH_DEMOTE_THRESHOLD = 0.5
 DEFAULT_RED_LINE_PATTERNS = []
-# 项三：晋升明规则阈值（记事 → 综合稿）——被引用次数 / 跨天天数 / 跨会话数（初值提案，小默定）
+# 晋升明规则阈值（记事 → 综合稿）——被引用次数 / 跨天天数 / 跨会话数
 DEFAULT_PROMOTE_USE_COUNT_THRESHOLD = 2
 DEFAULT_PROMOTE_CROSS_DAY_THRESHOLD = 2
 DEFAULT_PROMOTE_CROSS_SESSION_THRESHOLD = 2
-# 项七：做梦深浅分级阈值——丰盛=保留轮数 ≥ 此值；清淡连续 ≥ 此天数 → 旧账维护（初值提案，小默定）
+# 做梦深浅分级阈值——丰盛=保留轮数 ≥ 此值 或 保留字数 ≥ chars 阈值；清淡连续 ≥ 此天数 → 旧账维护
 DEFAULT_DREAM_FULL_TURNS_THRESHOLD = 5
+DEFAULT_DREAM_FULL_CHARS_THRESHOLD = 2000
 DEFAULT_DREAM_LEAN_STREAK_THRESHOLD = 3
-# 项一（收尾批次三）：对账只读读宿主记忆文件，默认 <hermes_home>/memories/{MEMORY,USER}.md
-# （实机不存在 ~/.hermes/MEMORY.md / USER.md，真实位置在 memories/ 子目录，且 config 可配）
+# 对账只读宿主记忆文件，默认 <hermes_home>/memories/{MEMORY,USER}.md（可在 config 中覆盖）
 HOST_MEMORY_RELPATH = "memories/MEMORY.md"
 HOST_USER_RELPATH = "memories/USER.md"
 
@@ -59,6 +59,7 @@ def default_config(home: Path | None = None) -> dict:
         "promote_cross_day_threshold": DEFAULT_PROMOTE_CROSS_DAY_THRESHOLD,
         "promote_cross_session_threshold": DEFAULT_PROMOTE_CROSS_SESSION_THRESHOLD,
         "dream_full_turns_threshold": DEFAULT_DREAM_FULL_TURNS_THRESHOLD,
+        "dream_full_chars_threshold": DEFAULT_DREAM_FULL_CHARS_THRESHOLD,
         "dream_lean_streak_threshold": DEFAULT_DREAM_LEAN_STREAK_THRESHOLD,
         "host_memory_file": str((home or hermes_home()) / HOST_MEMORY_RELPATH),
         "host_user_file": str((home or hermes_home()) / HOST_USER_RELPATH),

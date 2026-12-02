@@ -1,6 +1,6 @@
 """Contract tests for raw capture storage (phase 2).
 
-口径参照 docs/TASK-phase2.md 第六节：6 条编号契约 + 2 条附加（跨进程重启续号、
+6 条基础契约 + 附加回归测试（跨进程重启续号、
 空 session_id 兜底）。所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，
 绝不触碰生产 ``~/.hermes``。
 """
@@ -187,3 +187,16 @@ def test_empty_session_id_falls_back_to_sha256(home):
     assert len(lines) == 1 and lines[0]["turn"] == 1
     p.sync_turn("u2", "a2")
     assert [ln["turn"] for ln in _read_lines(home, expected)] == [1, 2]
+
+
+# 回归：单轮输出超过 64KB 时，新进程重启仍能接续正确的 turn 编号
+def test_restart_continues_turn_after_oversized_turn(home):
+    p1 = DreamingMemoryProvider()
+    assert p1.is_available()
+    p1.initialize("sess-big", agent_identity="default")
+    p1.sync_turn("u1", "a" * 80000, session_id="sess-big")
+    p2 = DreamingMemoryProvider()
+    assert p2.is_available()
+    p2.initialize("sess-big", agent_identity="default")
+    p2.sync_turn("u2", "ok", session_id="sess-big")
+    assert [ln["turn"] for ln in _read_lines(home, "sess-big")] == [1, 2]

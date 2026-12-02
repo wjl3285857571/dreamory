@@ -1,7 +1,6 @@
-"""契约测试 · 项六：醒时原文检索工具（只读）。
+"""契约测试：醒时原文检索工具（只读）。
 
-口径参照 docs/TASK-evolution-batch2.md §六。所有用例在隔离 HERMES_HOME
-（pytest tmp_path）下运行，绝不触碰生产 ~/.hermes。
+所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产 ~/.hermes。
 """
 
 from __future__ import annotations

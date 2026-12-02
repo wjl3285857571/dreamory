@@ -1,3 +1,5 @@
+[English](README_EN.md) | 简体中文
+
 # dreaming — 会做梦的记忆提供方
 
 一个「做梦式」记忆层：把散落在多次会话里的理解，沉淀成有出处的判断；夜间由代码确定性备料、由一场梦动笔、由关卡把关提交。
@@ -6,7 +8,7 @@
 
 同一套 `core/` 核心能力，按宿主接入方式分三档；能力差异如实列出，降级点不藏：
 
-| 能力 | Hermes 原生档 `adapters/hermes/` | hooks 档 `adapters/hooks/`（首发 Claude Code） | MCP 档 `adapters/mcp/` |
+| 能力 | 原生记忆提供方档 `adapters/hermes/`（参考实现：Hermes） | hooks 档 `adapters/hooks/`（首发 Claude Code） | MCP 档 `adapters/mcp/` |
 | --- | --- | --- | --- |
 | 逐轮递送 | ✅ 宿主每轮自动调 `prefetch`/`queue_prefetch`，综合稿 + 记事增量逐轮注入 | ❌ 无逐轮钩子，仅 `SessionStart` 开场递送一次 | ❌ 拉取式，无逐轮钩子，靠 agent 主动拉取 |
 | 开场递送 | ✅ 首轮 `prefetch` 覆盖 | ✅ `SessionStart` 递送综合稿 + 记事增量到 stdout | ⚠️ 靠 agent 首次主动调 `dreaming_get_delivery` |
@@ -15,7 +17,7 @@
 | 跨会话记事（`dreaming_record`） | ✅ 宿主注册工具直通 | ⚠️ 靠 agent 主动写（建议搭配 MCP 档） | ✅ 工具 `dreaming_record`（agent 主动调） |
 | 醒时原文检索（`dreaming_search`） | ✅ 宿主注册工具直通 | ⚠️ 靠 agent 主动调（建议搭配 MCP 档） | ✅ 工具 `dreaming_search`（agent 主动调） |
 | 夜间做梦 | ✅ 服务端定时任务触发 | ⚠️ 需独立定时任务或服务端触发 | ✅ 工具 `dreaming_run_dream` 服务端独立跑（夜间自动仍需外部调度） |
-| 典型宿主 | Hermes（memory provider 槽位） | Claude Code 等带生命周期钩子的宿主 | 任意 MCP 客户端（Claude Code / Codex / Gemini CLI / Cursor） |
+| 适用宿主 | 支持外置记忆提供方 / 生命周期接口的 Agent（参考实现：Hermes；可扩展至 DeepSeek Harness 等） | Claude Code 等带生命周期钩子的宿主 | 任意 MCP 客户端（Claude Code / Codex / Gemini CLI / Cursor） |
 | 降级点 | —（完整能力） | 无逐轮递送、记事/检索靠主动调、捕获依赖钩子正常触发 | 拉取式、无自动原文捕获、无保证送达（详见下文两节降级说明） |
 
 五个核心调用（存原文 / 记事 / 取递送 / 检索 / 跑梦）的签名、参数与返回值见 [`docs/CORE_API.md`](docs/CORE_API.md)。
@@ -49,12 +51,12 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 # 2) hooks 档：一键安装到 Claude Code 生命周期钩子
 python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>
 
-# 3) Hermes 原生档：作为 memory provider 插件接入（见 adapters/hermes/plugin.yaml）
+# 3) 原生记忆提供方档（以 Hermes 为参考实现，见 adapters/hermes/plugin.yaml）
 ```
 
 - MCP 档把 `core/` 的五个核心能力暴露为标准 MCP 工具/资源，零外部依赖。详见 `adapters/mcp/README.md`。
 - hooks 档把开场递送与结束捕获接到 `SessionStart` / `Stop` 钩子，一键安装/卸载。详见 `adapters/hooks/README.md`。
-- Hermes 原生档是 `MemoryProvider` 薄适配层，宿主每轮自动递送与捕获，能力最完整。
+- 原生记忆提供方档以 Hermes `MemoryProvider`（`adapters/hermes/`）为参考实现，宿主每轮自动递送与捕获，能力最完整；其他支持外置记忆接口的 Agent（如 DeepSeek Harness 等）只需在 `adapters/` 下新增一层薄翻译壳映射到 `core.*` 即可接入。
 
 ## 五个核心调用速览
 
@@ -97,6 +99,9 @@ pytest tests/ -q
 
 # 跑最小示例（空临时目录起步：存一轮原文 → 递送一次 → 检索一次）
 python -m examples.minimal_demo
+
+# 跑夜间做梦流水线示例（备料 → 写暂存区 → 关卡验收提交）
+python -m examples.nightly_dream_demo
 ```
 
 `core/` 零外部依赖、零宿主依赖：纯标准库即可独立 `import core`。测试覆盖核心业务、架构边界（core 零宿主依赖）、三档适配层端到端与打包分发验收。

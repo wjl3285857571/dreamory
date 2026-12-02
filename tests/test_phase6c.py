@@ -1,4 +1,4 @@
-"""契约测试 · 阶段 6c-A-1：双机互通代码（peer journal + chapter + consolidate）。
+"""契约测试：双机互通代码（peer journal + chapter + consolidate）。
 
 所有用例在隔离 HERMES_HOME（pytest tmp_path）下运行，绝不触碰生产 ``~/.hermes``。
 私有同步层的专属契约测试不随公开包分发。
@@ -409,7 +409,7 @@ def test_consolidate_package_lists_both_journals_for_the_date_only(home):
     assert result["ok"] is True
     package = Path(result["output"]).read_text(encoding="utf-8")
     assert "本机当日通气" in package and "对方当日通气" in package
-    # 「当日通气」节只列当日条目；项三的「晋升提名参考」节会跨天列全部记事做被引用/跨天检测，
+    # 「当日通气」节只列当日条目；「晋升提名参考」节会跨天列全部记事做被引用/跨天检测，
     # 前日记事只许出现在晋升表、不许出现在「当日通气」节。
     before_promotion = package.partition("## 晋升提名参考")[0]
     assert "本机前日通气不该出现" not in before_promotion

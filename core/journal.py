@@ -1,6 +1,6 @@
-"""Cross-session journal (phase 4): append-only jsonl + per-session watermark delivery.
+"""Cross-session journal: append-only jsonl + per-session watermark delivery.
 
-Contract (docs/通气格式-v1.md and docs/TASK-phase4.md):
+Contract:
 - storage ``<hermes_home>/dreaming/journal.jsonl``: append-only, one entry per line
   ``{"v":1,"ts":...,"session_id":...,"type":...,"text":...}``; unknown ``type``
   values are accepted (forward compatibility); bad lines are skipped on read;
@@ -34,7 +34,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-from .strength import StrengthLedger  # 项二：prefetch 递送时记「被用」
+from .strength import StrengthLedger  # prefetch 递送时记「被用」
 
 JOURNAL_FILENAME = "journal.jsonl"
 PEER_JOURNAL_FILENAME = "journal-peer.jsonl"
@@ -48,8 +48,7 @@ DEFAULT_JOURNAL_MAX_CHARS = 4000
 TOOL_NAME = "dreaming_record"
 ENTRY_TYPES = ("fact", "decision", "fix", "session_end")
 
-# Red-line description, verbatim from docs/TASK-phase4.md (交付物 2). This line is
-# what keeps credentials out of the journal — do not rephrase it.
+# Red-line description. Keep this constraint intact so credentials never enter the journal.
 TOOL_DESCRIPTION = (
     "记录一条跨会话的操作事实，让别的会话下一轮就能知道。"
     "只记操作事实（登录已解决、端口已改、决定已下、文件已迁这类）。"
@@ -133,7 +132,7 @@ class Journal:
         self._journal_path = dreaming_dir / JOURNAL_FILENAME
         self._state_path = dreaming_dir / STATE_FILENAME
         self._dev_log = dreaming_dir / DEV_LOG_FILENAME
-        self._strength = StrengthLedger(dreaming_dir.parent)  # 项二：递送记被用
+        self._strength = StrengthLedger(dreaming_dir.parent)  # 递送记被用
 
     # -- write side (never raises) -------------------------------------------
 
@@ -208,7 +207,7 @@ class Journal:
             new_offsets = dict(offsets)
 
             lines: list[str] = []
-            delivered: list[dict[str, Any]] = []  # 项二：实际递出的条目，记「被用」
+            delivered: list[dict[str, Any]] = []  # 实际递出的条目，记「被用」
             used = len(JOURNAL_HEADER)
             for filename, key in SOURCES:
                 offset = offsets[key]
@@ -233,7 +232,7 @@ class Journal:
                     self._write_state(sid, new_offsets)
                 return ""
             self._write_state(sid, new_offsets)
-            self._strength.record_journal_delivery(delivered)  # 项二：递送 = 被用
+            self._strength.record_journal_delivery(delivered)  # 递送 = 被用
             text = JOURNAL_HEADER + "\n" + "\n".join(lines)
             self._log(f"deliver session={sid!r} entries={len(lines)} offsets "
                       f"{offsets}->{new_offsets} chars={len(text)}")

@@ -1,6 +1,6 @@
 """宿主导入层：只读查 state.db 的梦会话名→id 映射，写进 core 认识的 dream_sessions.json。
 
-core/ 不再碰宿主的 state.db（项二：state.db 抽成注入）。本适配器是唯一持有这份
+core/ 不触碰宿主的 state.db（数据库访问统一收敛在适配层）。本适配器是唯一持有这份
 宿主知识的模块：把 ``--continue dream-night-<date>`` 的显示名（title / display_name）
 → session_id 映射从宿主 state.db **只读**查出来，合并写进 ``dreaming/dream_sessions.json``
 （core 自己的映射文件，只增不删）。
