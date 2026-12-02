@@ -51,7 +51,7 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 - **Synthesis layer**: the synthesis is the consolidated understanding produced at night, kept lean by a hard cap (48 KB) with an index-style opening. It is the only consolidated product loaded into a new session — together with the journal increment, a new session wakes up carrying consolidated understanding plus the latest developments, not raw transcripts. Its sibling products, the diary (what happened that day) and the repair ledger (state transitions of open fixes), are read on demand, never loaded wholesale.
 - **Dream layer**: a night runs in three stages, with deterministic code guarding both ends. Prep: `dream_prep` merges and dedupes the day's raw turns, computes memory strength, reconciles, and emits a material pack with a coverage manifest, grading tonight's depth (`full` / `light` / `maintenance`) by volume. Writing: the dream writes the diary, ledger and synthesis inside a staging area, whitelist paths only. Commit: `dream_commit` validates the whitelist, size caps, structure and the ledger state machine; the old synthesis is archived before the new one lands, and a failing dream is rejected whole. The dream holds nomination rights only — demotions, deletions and pins all pass the gate and the user's authority.
 
-This pipeline surfaces as five core operations (next section); signatures, arguments, and return schemas live in [`docs/CORE_API.md`](docs/CORE_API.md).
+This pipeline surfaces as the five core operations below; signatures, arguments, and return schemas live in [`docs/CORE_API.md`](docs/CORE_API.md).
 
 ## Which Tier?
 
