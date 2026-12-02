@@ -7,7 +7,7 @@
 
 ```bash
 git clone <仓库地址>
-cd hermes-dreaming-provider
+cd dreamory
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e . pytest        # core/ 零外部依赖；pytest 只用于跑测试
 ```

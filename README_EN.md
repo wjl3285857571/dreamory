@@ -1,6 +1,6 @@
 English | [简体中文](README.md)
 
-# dreaming — A Dreaming Memory Provider
+# dreamory — A Dreaming Memory Provider
 
 A "dreaming" memory layer for AI agents: capture raw conversations during the day, consolidate them into provenance-backed judgments at night through deterministic prep → LLM synthesis → strict code-gated commit.
 
@@ -39,7 +39,7 @@ See [`docs/CORE_API.md`](docs/CORE_API.md) for signatures, arguments, and return
 
 ```bash
 # 0) Install core + MCP / hooks adapters
-pip install dreaming-provider
+pip install dreamory
 
 # 1) MCP tier (Claude Code / Codex / Gemini CLI / Cursor)
 uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>

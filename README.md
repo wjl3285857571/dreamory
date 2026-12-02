@@ -1,6 +1,6 @@
 [English](README_EN.md) | 简体中文
 
-# dreaming — 会做梦的记忆提供方
+# dreamory — 会做梦的记忆提供方
 
 一个「做梦式」记忆层：把散落在多次会话里的理解，沉淀成有出处的判断；夜间由代码确定性备料、由一场梦动笔、由关卡把关提交。
 
@@ -43,7 +43,7 @@
 
 ```bash
 # 0) pip 安装（装 core + MCP / hooks 两个适配层）
-pip install dreaming-provider
+pip install dreamory
 
 # 1) MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
 uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>

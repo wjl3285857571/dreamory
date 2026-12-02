@@ -6,7 +6,7 @@
 ## 0. 发布前敏感扫描自查（先做，全绿再往下）
 
 ```bash
-cd ~/Projects/hermes-dreaming-provider-public
+cd ~/Projects/dreamory
 
 # 1) 私有同步层与历史文档不残留
 find . -type d \( -name scripts -o -name __pycache__ -o -name .pytest_cache -o -name dist -o -name build \) -prune -o -type f -print \
@@ -37,7 +37,7 @@ PY
 ## 1. 建仓（GitHub 网页）
 
 1. 登录 GitHub → New repository。
-2. 名字：`hermes-dreaming-provider`；描述一句话：「会做梦的记忆提供方（Hermes / MCP / hooks 三档接入）」。
+2. 名字：`dreamory`；描述一句话：「会做梦的记忆提供方（原生 / MCP / hooks 三档接入）」。
 3. 可见性：**Public**。
 4. **不要勾**「Add a README file」「Add .gitignore」「Choose a license」——本地已有这三样，勾了会冲突。
 5. Create repository。
@@ -48,11 +48,11 @@ PY
 > 补 `remote` 并首推。下面列出从零开始的全流程命令，已完成的步骤可跳过：
 
 ```bash
-cd ~/Projects/hermes-dreaming-provider-public
+cd ~/Projects/dreamory
 git init -b main                                  # 已完成，可跳过
 git add -A                                        # 已完成，可跳过
 git commit -m "feat: dreaming memory layer — core + three adapter tiers"   # 已完成，可跳过
-git remote add origin git@github.com:<你的账号>/hermes-dreaming-provider.git
+git remote add origin git@github.com:<你的账号>/dreamory.git
 git push -u origin main
 ```
 
@@ -73,7 +73,7 @@ git push origin v0.1.0
 
 ```bash
 python -m pip install build twine      # 本机装构建与上传工具（一次性）
-cd ~/Projects/hermes-dreaming-provider-public
+cd ~/Projects/dreamory
 rm -rf dist build *.egg-info           # 清掉旧产物
 python -m build                        # 产出 dist/*.whl + dist/*.tar.gz
 twine upload dist/*                    # 用你自己的 PyPI 账号与 token

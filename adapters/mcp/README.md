@@ -37,7 +37,7 @@ python -m adapters.mcp --home <YOUR_DREAMING_HOME>
 ```bash
 # ~/.claude.json 的 mcpServers 段（或 claude mcp add）
 claude mcp add dreaming \
-    -- uvx --offline --from /path/to/dreaming-provider dreaming-mcp \
+    -- uvx --offline --from /path/to/dreamory dreaming-mcp \
     --home <YOUR_DREAMING_HOME>
 ```
 
@@ -47,7 +47,7 @@ claude mcp add dreaming \
 # ~/.codex/config.toml
 [mcp_servers.dreaming]
 command = "uvx"
-args = ["--offline", "--from", "/path/to/dreaming-provider", "dreaming-mcp", "--home", "<YOUR_DREAMING_HOME>"]
+args = ["--offline", "--from", "/path/to/dreamory", "dreaming-mcp", "--home", "<YOUR_DREAMING_HOME>"]
 ```
 
 ### 3. Gemini CLI
@@ -58,7 +58,7 @@ args = ["--offline", "--from", "/path/to/dreaming-provider", "dreaming-mcp", "--
   "mcpServers": {
     "dreaming": {
       "command": "uvx",
-      "args": ["--offline", "--from", "/path/to/dreaming-provider",
+      "args": ["--offline", "--from", "/path/to/dreamory",
                "dreaming-mcp", "--home", "<YOUR_DREAMING_HOME>"]
     }
   }
@@ -73,7 +73,7 @@ args = ["--offline", "--from", "/path/to/dreaming-provider", "dreaming-mcp", "--
   "mcpServers": {
     "dreaming": {
       "command": "uvx",
-      "args": ["--offline", "--from", "/path/to/dreaming-provider",
+      "args": ["--offline", "--from", "/path/to/dreamory",
                "dreaming-mcp", "--home", "<YOUR_DREAMING_HOME>"]
     }
   }
