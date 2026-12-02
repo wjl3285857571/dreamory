@@ -15,7 +15,7 @@
 
 ## What It Is
 
-`dreamory` is a memory layer that turns long-term memory into nightly dreaming:
+`dreamory` is a long-term memory system for AI agents — with a full dreaming mechanism fused into the memory itself:
 
 - **Daytime**: append-only raw turn capture, cross-session journal notes, and read-only keyword search over raw history;
 - **Nighttime**: deterministic code prepares the day's material (merge, dedupe, memory strength, reconciliation candidates, dream-depth classification), a "dream" writes the diary, repair ledger and synthesis into a staging area, and a deterministic gate (whitelists, size caps, structural checks, protected `pinned` entries) validates everything before it is committed into official memory.
@@ -24,11 +24,11 @@ It is not a "record everything automatically" bot: **memory writes are a sourced
 
 ## Why It's Different
 
-1. **Raw sessions are read-only** — original transcripts are never modified; all upper layers can be rebuilt from them.
-2. **Write new files, never overwrite in place** — previous `SYNTHESIS.md` versions are archived before modification.
-3. **No silent deletion** — low-strength entries are only nominated for demotion (`demote` marks without deleting).
-4. **List without judging** — reconciliation and demotion nominate candidates; the user keeps final authority.
-5. **Honest capability tiers** — adapter limitations are explicitly documented.
+1. **Raw sessions are read-only** — the raw transcripts are the single source of truth: if an upper layer (diary, synthesis) is ever written badly, the whole stack can be rebuilt from raw. A bad consolidation can never cost you the underlying memory.
+2. **Write new files, never overwrite in place** — before the synthesis changes, the old version is archived by content hash; history only grows, so every state can be traced and rolled back.
+3. **No silent deletion** — strength decay only affects ranking and nominations: an entry unused for months is at most nominated for demotion and marked. Actual removal must pass the gate and the user's decision. `pinned` entries are hard-protected — the gate rejects demotion and deletion nominations for them outright.
+4. **List without judging** — each night's dream also reconciles: it compares the host's own memory files against the synthesis entry by entry and reports duplicates and conflicts as a list for the user to decide. It never edits the host's files.
+5. **Honest capability tiers** — the capability gaps between the three adapter tiers are documented item by item; what a tier lacks is written down, and the test suite treats that honesty as a contract.
 
 ## Quickstart
 
@@ -46,10 +46,10 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 
 ## How It Works
 
-- **Raw layer**: every turn is appended to raw storage — append-only, read-only, never modified; the source every upper layer is rebuilt from.
-- **Journal layer**: a cross-session operational log (`fact` / `decision` / `fix`); each session reads only the entries past its own watermark.
-- **Synthesis layer**: the synthesis is the only consolidated product loaded into a new session — a session wakes up carrying consolidated understanding, not raw transcripts.
-- **Dream layer**: at night, deterministic prep → the dream writes into staging → the gate validates before committing. The dream may nominate additions and removals; final authority is not its own. Dreams are graded by depth (`full` / `light` / `maintenance`) according to how much material the day produced.
+- **Raw layer**: at the end of every turn, the complete turn (user + assistant) is appended verbatim to that session's raw record (append-only JSONL) — append-only, read-only, never modified, never truncated. It is the single source of truth that awake search and nightly dreaming both draw from.
+- **Journal layer**: one shared operational log for the whole machine. The awake agent jots facts, decisions and fixes as entries (`fact` / `decision` / `fix`); every session keeps its own read watermark, so delivery brings only the entries it hasn't seen. Sessions on the same machine stay in sync in real time, without stuffing the whole log into every session.
+- **Synthesis layer**: the synthesis is the consolidated understanding produced at night, kept lean by a hard cap (48 KB) with an index-style opening. It is the only consolidated product loaded into a new session — together with the journal increment, a new session wakes up carrying consolidated understanding plus the latest developments, not raw transcripts. Its sibling products, the diary (what happened that day) and the repair ledger (state transitions of open fixes), are read on demand, never loaded wholesale.
+- **Dream layer**: a night runs in three stages, with deterministic code guarding both ends. Prep: `dream_prep` merges and dedupes the day's raw turns, computes memory strength, reconciles, and emits a material pack with a coverage manifest, grading tonight's depth (`full` / `light` / `maintenance`) by volume. Writing: the dream writes the diary, ledger and synthesis inside a staging area, whitelist paths only. Commit: `dream_commit` validates the whitelist, size caps, structure and the ledger state machine; the old synthesis is archived before the new one lands, and a failing dream is rejected whole. The dream holds nomination rights only — demotions, deletions and pins all pass the gate and the user's authority.
 
 This pipeline surfaces as five core operations (next section); signatures, arguments, and return schemas live in [`docs/CORE_API.md`](docs/CORE_API.md).
 
