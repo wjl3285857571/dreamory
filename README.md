@@ -60,8 +60,8 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 | 档 | 适合谁 | 代价 |
 | --- | --- | --- |
 | **原生 API 档**（示例实现：`adapters/native/`） | 宿主提供原生记忆提供方 API（如 Hermes），想要逐轮递送 + 自动捕获的完整能力 | 宿主得先提供这类 API |
-| **hooks 档** `adapters/hooks/`（首发 Claude Code） | 用 Claude Code 这类带生命周期钩子的宿主 | 只有开场递送；捕获依赖钩子正常触发 |
-| **MCP 档** `adapters/mcp/` | 任意 MCP 客户端，想零改造接入 | 拉取式：无自动捕获、无保证送达 |
+| **hooks 档** `adapters/hooks/`（首发 Claude Code） | 用 Claude Code 这类带生命周期钩子的宿主 | 只有开场递送；捕获依赖钩子正常触发（可配 agent 侧协议补回大半） |
+| **MCP 档** `adapters/mcp/` | 任意 MCP 客户端，想零改造接入 | 拉取式：无自动捕获、无保证送达（配 agent 侧协议可补回大半） |
 
 <details>
 <summary>完整能力对照表（点开）</summary>

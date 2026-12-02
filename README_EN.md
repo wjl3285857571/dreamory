@@ -60,8 +60,8 @@ One host-agnostic `core/` engine, three adapter tiers:
 | Tier | Best for | Cost |
 | --- | --- | --- |
 | **Native API tier** (example: `adapters/native/`) | Hosts that provide a native memory-provider API (e.g. Hermes) and want per-turn delivery + automatic capture | The host must provide such an API |
-| hooks `adapters/hooks/` (Claude Code first) | Hosts with lifecycle hooks | Session-start delivery only; capture depends on hooks firing |
-| MCP `adapters/mcp/` | Any MCP client, zero host changes | Pull-based: no automatic capture, no guaranteed delivery |
+| hooks `adapters/hooks/` (Claude Code first) | Hosts with lifecycle hooks | Session-start delivery only; capture depends on hooks firing (an agent-side protocol recovers most of the gap) |
+| MCP `adapters/mcp/` | Any MCP client, zero host changes | Pull-based: no automatic capture, no guaranteed delivery (an agent-side protocol recovers most of the gap) |
 
 <details>
 <summary>Full capability comparison (click to expand)</summary>
