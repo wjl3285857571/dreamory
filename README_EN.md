@@ -1,8 +1,17 @@
-English | [简体中文](README.md)
+<div align="center">
+  <img src="docs/assets/logo.png" alt="dreamory" width="520" />
+  <h3>Let memory settle in dreams, let understanding grow in waking.</h3>
+  <p><sub>A long-term memory layer for AI agents — raw turns, journal and search by day; each night, a dream consolidates them into a sourced synthesis.</sub></p>
+  <p>
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
+    <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
+    <img src="https://img.shields.io/badge/tests-296%20passed-brightgreen.svg" alt="Tests: 296 passed" />
+    <img src="https://img.shields.io/badge/version-0.1.0-orange.svg" alt="Version: 0.1.0" />
+  </p>
+  <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
+</div>
 
-# dreamory — A Dreaming Memory Provider
-
-A "dreaming" memory layer for AI agents: capture raw conversations during the day, consolidate them into provenance-backed judgments at night through deterministic prep → LLM synthesis → strict code-gated commit.
+<img src="docs/assets/banner.png" alt="dreamory banner" width="100%" />
 
 ## Three Adapter Tiers
 

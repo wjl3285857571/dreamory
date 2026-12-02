@@ -1,8 +1,17 @@
-[English](README_EN.md) | 简体中文
+<div align="center">
+  <img src="docs/assets/logo.png" alt="dreamory" width="520" />
+  <h3>让记忆在梦里沉淀，让理解在醒时生长。</h3>
+  <p><sub>为 AI Agent 而建的长期记忆层：存原文、记事、检索，每夜以一场梦，整理成有出处的综合理解。</sub></p>
+  <p>
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
+    <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
+    <img src="https://img.shields.io/badge/tests-296%20passed-brightgreen.svg" alt="Tests: 296 passed" />
+    <img src="https://img.shields.io/badge/version-0.1.0-orange.svg" alt="Version: 0.1.0" />
+  </p>
+  <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
+</div>
 
-# dreamory — 会做梦的记忆提供方
-
-一个「做梦式」记忆层：把散落在多次会话里的理解，沉淀成有出处的判断；夜间由代码确定性备料、由一场梦动笔、由关卡把关提交。
+<img src="docs/assets/banner.png" alt="dreamory banner" width="100%" />
 
 ## 三档能力对照表
 
