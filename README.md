@@ -41,7 +41,7 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 ```
 
 - hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
-- 原生档：以 Hermes 的 `MemoryProvider`（`adapters/hermes/`）为参考实现，宿主每轮自动递送与捕获，能力最完整；其他支持外置记忆接口的 Agent（如 DeepSeek Harness 等）只需在 `adapters/` 下加一层薄翻译壳映射到 `core.*` 即可接入。
+- 原生 API 档：给自带记忆提供方 API 的宿主用，宿主每轮自动递送与捕获，能力最完整；仓库里附了一份示例实现 `adapters/hermes/`（对 Hermes 的 `MemoryProvider`），其他宿主（如 DeepSeek Harness 等）照着在 `adapters/` 下加一层薄翻译壳映射到 `core.*` 即可接入。
 - MCP 档把 `core/` 的五个核心能力暴露为标准 MCP 工具/资源，零外部依赖，详见 `adapters/mcp/README.md`。
 
 ## 它怎么工作
@@ -59,14 +59,14 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 
 | 档 | 适合谁 | 代价 |
 | --- | --- | --- |
-| **原生档** `adapters/hermes/`（参考实现：Hermes） | 宿主自带外置记忆接口（如 Hermes），想要逐轮递送 + 自动捕获的完整能力 | 宿主得先提供这个接口 |
+| **原生 API 档**（示例实现：`adapters/hermes/`） | 宿主提供原生记忆提供方 API（如 Hermes），想要逐轮递送 + 自动捕获的完整能力 | 宿主得先提供这类 API |
 | **hooks 档** `adapters/hooks/`（首发 Claude Code） | 用 Claude Code 这类带生命周期钩子的宿主 | 只有开场递送；捕获依赖钩子正常触发 |
 | **MCP 档** `adapters/mcp/` | 任意 MCP 客户端，想零改造接入 | 拉取式：无自动捕获、无保证送达 |
 
 <details>
 <summary>完整能力对照表（点开）</summary>
 
-| 能力 | 原生档 `adapters/hermes/`（参考实现：Hermes） | hooks 档 `adapters/hooks/`（首发 Claude Code） | MCP 档 `adapters/mcp/` |
+| 能力 | 原生 API 档（示例：Hermes） | hooks 档 `adapters/hooks/`（首发 Claude Code） | MCP 档 `adapters/mcp/` |
 | --- | --- | --- | --- |
 | 逐轮递送 | ✅ 宿主每轮自动调 `prefetch`/`queue_prefetch`，综合稿 + 记事增量逐轮注入 | ❌ 无逐轮钩子，仅 `SessionStart` 开场递送一次 | ❌ 拉取式，无逐轮钩子，靠 agent 主动拉取 |
 | 开场递送 | ✅ 首轮 `prefetch` 覆盖 | ✅ `SessionStart` 递送综合稿 + 记事增量到 stdout | ⚠️ 靠 agent 首次主动调 `dreaming_get_delivery` |
@@ -104,7 +104,7 @@ core/                 宿主无关核心（零 Hermes 依赖，纯标准库）
   strength.py         记忆强度账（被用/衰减/降权提名）
   dream.py            做梦流水线（备料 → 关卡 → 提交）
 adapters/
-  hermes/             Hermes MemoryProvider 薄适配层（宿主原生档）
+  hermes/             原生 API 档示例实现（对 Hermes MemoryProvider 的薄适配层）
   mcp/                MCP 适配层（五核心能力 → MCP 工具/资源）
   hooks/              hooks 适配层（SessionStart / Stop，首发 Claude Code）
 plugin/               向后兼容薄垫片（plugin.X is core.X）
@@ -141,7 +141,7 @@ python -m examples.nightly_dream_demo
 
 ## 能力降级说明（如实）
 
-与参考实现（原生档）相比，另两档缺什么在这里一次说清，接入前务必知晓：
+与原生 API 档（完整能力）相比，另两档缺什么在这里一次说清，接入前务必知晓：
 
 <details>
 <summary>hooks 档：三条降级</summary>
