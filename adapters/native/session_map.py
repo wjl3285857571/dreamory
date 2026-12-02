@@ -8,7 +8,7 @@ core/ 不触碰宿主的 state.db（数据库访问统一收敛在适配层）�
 用法：
 
 - 进程内：``DreamingMemoryProvider.initialize()`` 里调 ``session_map.sync(home)``（静默）。
-- cron 刷新：``python -m adapters.hermes.session_map --home <path>``。
+- cron 刷新：``python -m adapters.native.session_map --home <path>``。
 
 只读查库（``file:...?mode=ro``）；state.db 缺失/不可读时静默保持现有映射不变，不报错。
 """

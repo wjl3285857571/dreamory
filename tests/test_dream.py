@@ -498,7 +498,7 @@ def test_prep_excludes_dream_sessions(home):
                 ("local-88888888yyyy", "dream-night-2026-11-29", None, "2026-11-29T04:10:00+08:00"))
     con.commit()
     con.close()
-    from adapters.hermes import session_map
+    from adapters.native import session_map
     session_map.sync(home)
     assert load_dream_sessions(home) == {
         "dream-night-2026-11-30": dream_sid,

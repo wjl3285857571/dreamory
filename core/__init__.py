@@ -16,5 +16,5 @@
 - ``core.dream``    — 做梦流水线与关卡（prep / commit / 章节 / 收口）
 
 Hermes 协议翻译（``DreamingMemoryProvider`` / ``PROMPT_BLOCK``）在
-``adapters.hermes``，不在此包内。
+``adapters.native``，不在此包内。
 """

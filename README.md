@@ -41,7 +41,7 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 ```
 
 - hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
-- 原生 API 档：给自带记忆提供方 API 的宿主用，宿主每轮自动递送与捕获，能力最完整；仓库里附了一份示例实现 `adapters/hermes/`（对 Hermes 的 `MemoryProvider`），其他宿主（如 DeepSeek Harness 等）照着在 `adapters/` 下加一层薄翻译壳映射到 `core.*` 即可接入。
+- 原生 API 档：给自带记忆提供方 API 的宿主用，宿主每轮自动递送与捕获，能力最完整；仓库里附了一份原生 API 档示例实现 `adapters/native/`（当前对接 Hermes `MemoryProvider`），其他宿主（如 DeepSeek Harness 等）照着在 `adapters/` 下加一层薄翻译壳映射到 `core.*` 即可接入。
 - MCP 档把 `core/` 的五个核心能力暴露为标准 MCP 工具/资源，零外部依赖，详见 `adapters/mcp/README.md`。
 
 ## 它怎么工作
@@ -59,7 +59,7 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 
 | 档 | 适合谁 | 代价 |
 | --- | --- | --- |
-| **原生 API 档**（示例实现：`adapters/hermes/`） | 宿主提供原生记忆提供方 API（如 Hermes），想要逐轮递送 + 自动捕获的完整能力 | 宿主得先提供这类 API |
+| **原生 API 档**（示例实现：`adapters/native/`） | 宿主提供原生记忆提供方 API（如 Hermes），想要逐轮递送 + 自动捕获的完整能力 | 宿主得先提供这类 API |
 | **hooks 档** `adapters/hooks/`（首发 Claude Code） | 用 Claude Code 这类带生命周期钩子的宿主 | 只有开场递送；捕获依赖钩子正常触发 |
 | **MCP 档** `adapters/mcp/` | 任意 MCP 客户端，想零改造接入 | 拉取式：无自动捕获、无保证送达 |
 
@@ -104,7 +104,7 @@ core/                 宿主无关核心（零 Hermes 依赖，纯标准库）
   strength.py         记忆强度账（被用/衰减/降权提名）
   dream.py            做梦流水线（备料 → 关卡 → 提交）
 adapters/
-  hermes/             原生 API 档示例实现（对 Hermes MemoryProvider 的薄适配层）
+  native/             原生 API 档示例实现（当前对接 Hermes MemoryProvider）
   mcp/                MCP 适配层（五核心能力 → MCP 工具/资源）
   hooks/              hooks 适配层（SessionStart / Stop，首发 Claude Code）
 plugin/               向后兼容薄垫片（plugin.X is core.X）
@@ -142,6 +142,8 @@ python -m examples.nightly_dream_demo
 ## 能力降级说明（如实）
 
 与原生 API 档（完整能力）相比，另两档缺什么在这里一次说清，接入前务必知晓：
+
+> 注：hooks / MCP 两档可配合 agent 侧协议（skill 提示词包），由 agent 主动拉递送、写记事、做检索，日常能力可补回大半；与原生档的差距只剩宿主级保证（漏调、崩溃时不保证不丢）。
 
 <details>
 <summary>hooks 档：三条降级</summary>

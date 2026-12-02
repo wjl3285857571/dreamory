@@ -25,7 +25,7 @@ for p in (REPO_ROOT, Path(__file__).resolve().parent):
         sys.path.insert(0, str(p))
 
 import core.dream as core_dream  # noqa: E402
-from adapters.hermes import session_map  # noqa: E402
+from adapters.native import session_map  # noqa: E402
 from core.dream import load_dream_sessions  # noqa: E402
 
 DATE = "2026-12-02"

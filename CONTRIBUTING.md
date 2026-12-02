@@ -13,7 +13,7 @@ pip install -e . pytest        # core/ 零外部依赖；pytest 只用于跑测�
 ```
 
 `core/` 零外部依赖、零宿主依赖（纯标准库），可在任何 Python ≥ 3.9 环境独立 `import core`。
-`adapters/hermes/` 依赖宿主 `agent.memory_provider`（Hermes 专用），不在 wheel 内、只在源码分发。
+`adapters/native/`（原生 API 档示例实现，当前对接 Hermes `MemoryProvider`）依赖宿主 `agent.memory_provider`，不在 wheel 内、只在源码分发。
 
 ## 跑测试
 

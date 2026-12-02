@@ -3,7 +3,7 @@
 只验证「架构抽取」这件事，不复测核心业务逻辑（那 242 条已覆盖）。三块：
 
 1. ``core/`` 静态零宿主依赖（AST）+ 子进程独立导入（不挂宿主 PYTHONPATH）；
-2. ``adapters.hermes`` 与 ``plugin`` 垫片对 ``core`` 的符号/模块身份等价；
+2. ``adapters.native`` 与 ``plugin`` 垫片对 ``core`` 的符号/模块身份等价；
 3. 私有 6c 同步层 ``scripts/sync_peer.py`` 不进公开仓库，也未混入 ``core/``。
 """
 
@@ -113,7 +113,7 @@ def test_core_imports_without_hermes_pythonpath():
 
 
 # ---------------------------------------------------------------------------
-# 3. 垫片行为等价（adapters.hermes == plugin == core 同一实现）
+# 3. 垫片行为等价（adapters.native == plugin == core 同一实现）
 # ---------------------------------------------------------------------------
 def test_plugin_shim_is_identical_to_core_modules():
     import core.config, core.storage, core.delivery, core.journal, core.search
@@ -128,12 +128,12 @@ def test_plugin_shim_is_identical_to_core_modules():
 
 
 def test_adapter_and_plugin_reexport_same_provider():
-    from adapters.hermes import DreamingMemoryProvider as A, PROMPT_BLOCK as PA
+    from adapters.native import DreamingMemoryProvider as A, PROMPT_BLOCK as PA
     from plugin import DreamingMemoryProvider as P, PROMPT_BLOCK as PP
     assert A is P
     assert PA == PP
     # 薄适配层只做翻译：provider 实例通过 core 模块完成业务
-    assert A.__module__.startswith("adapters.hermes")
+    assert A.__module__.startswith("adapters.native")
 
 
 # ---------------------------------------------------------------------------

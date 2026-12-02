@@ -34,7 +34,7 @@ Chapter & consolidate modes (multi-machine), all on top of the two above:
 Dream-session pollution: dream sessions
 are non-interactive too, so their raw turns would pollute the next day's prep. The
 ``dream-night-<date>`` name → session_id mapping is resolved by the Hermes
-adapter (``adapters/hermes/session_map.py``) into ``dreaming/dream_sessions.json``;
+adapter (``adapters/native/session_map.py``) into ``dreaming/dream_sessions.json``;
 ``dream_prep`` accepts the mapping directly (``dream_session_map``) and otherwise
 reads it read-only from that file, excluding every session_id in it. core/ never
 opens the host session database (that query lives in the adapter).

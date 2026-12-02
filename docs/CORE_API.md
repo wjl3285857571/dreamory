@@ -134,5 +134,5 @@ dream.dream_register(home, name, session_id)                      # 登记做梦
 - `dream_commit` 校验暂存区（`diary.md` / `repair.md` / `SYNTHESIS.md` 或增量 `changes.json`），
   白名单拒收清单外文件，按级别验收后搬入正式 `dreams/` 树；任一项不过整单拒收
   （返回 `{"ok": false, "errors": [...]}`）。
-- 做梦会话名 → 会话 id 的映射由宿主适配层（`adapters/hermes/session_map.py`）写入
+- 做梦会话名 → 会话 id 的映射由原生 API 档适配层（`adapters/native/session_map.py`，当前对接 Hermes）写入
   `dreaming/dream_sessions.json`，core 只读这份映射，不碰宿主会话数据库。

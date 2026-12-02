@@ -83,7 +83,7 @@ twine upload dist/*                    # 用你自己的 PyPI 账号与 token
 > 用 `TWINE_USERNAME=__token__ TWINE_PASSWORD=<你的 token> twine upload dist/*` 或
 > `~/.pypirc` 配置（`~/.pypirc` 本身也不进仓库）。
 
-上传前务必确认：wheel 只含 `core` + `adapters`（不含 `adapters/hermes`、不含私有同步层），
+上传前务必确认：wheel 只含 `core` + `adapters`（不含 `adapters/native`、不含私有同步层），
 sdist 白名单只含 `core` / `adapters` / `examples` / `docs/CORE_API.md`。
 
 ## 5. 发包前敏感扫描自查（再做一遍）

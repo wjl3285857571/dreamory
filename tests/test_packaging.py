@@ -93,14 +93,14 @@ def test_pyproject_valid_and_excludes_private_layers():
         wheel = data["tool"]["hatch"]["build"]["targets"]["wheel"]
         sdist = data["tool"]["hatch"]["build"]["targets"]["sdist"]
         assert wheel["packages"] == ["core", "adapters"]
-        assert "adapters/hermes" in wheel["exclude"]
+        assert "adapters/native" in wheel["exclude"]
         only = sdist["only-include"]
         assert not any(p in {"scripts", "docs", "plugin", "tests"} for p in only), \
             "sdist only-include 不得含私有层 scripts/docs/plugin/tests"
     else:
         raw = pyproject.read_text(encoding="utf-8")
         assert 'packages = ["core", "adapters"]' in raw
-        assert "adapters/hermes" in raw
+        assert "adapters/native" in raw
         assert 'only-include' in raw and "core" in raw
 
     gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
@@ -133,7 +133,7 @@ def test_minimal_demo_le30_lines_and_runs():
 def test_readme_comparison_table_and_api_docs():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "完整能力对照表" in readme
-    for tier in ("adapters/hermes/", "adapters/hooks/", "adapters/mcp/"):
+    for tier in ("adapters/native/", "adapters/hooks/", "adapters/mcp/"):
         assert tier in readme
     for marker in ("逐轮递送", "开场递送", "自动原文捕获", "保证送达",
                    "dreaming_record", "dreaming_search", "夜间做梦", "降级点"):
@@ -193,14 +193,14 @@ def test_wheel_and_sdist_no_sensitive():
 
 
 def test_wheel_excludes_hermes_and_sync_peer():
-    """wheel 内不得含 adapters/hermes（宿主耦合）与 scripts/sync_peer.py（私有 6c 层）。"""
+    """wheel 内不得含 adapters/native（宿主耦合）与 scripts/sync_peer.py（私有 6c 层）。"""
     dist = REPO_ROOT / "dist"
     wheels = sorted(dist.glob("*.whl")) if dist.is_dir() else []
     if not wheels:
         pytest.skip("dist/ 无 wheel（先 uv build）")
     with zipfile.ZipFile(wheels[0]) as zf:
         names = zf.namelist()
-    assert not any(n.startswith("adapters/hermes/") for n in names), \
-        "wheel 含 adapters/hermes（宿主 agent 依赖不应进公共包）"
+    assert not any(n.startswith("adapters/native/") for n in names), \
+        "wheel 含 adapters/native（宿主 agent 依赖不应进公共包）"
     assert not any("sync_peer" in n for n in names), \
         "wheel 含 scripts/sync_peer.py（私有 6c 同步层不应进公共包）"

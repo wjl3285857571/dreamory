@@ -278,7 +278,7 @@ def test_pyproject_excludes_sync_peer():
 
     # 私有 6c 同步层显式排除：wheel 只打 core+adapters，sdist 白名单不含 scripts/docs/plugin/tests
     wheel = data["tool"]["hatch"]["build"]["targets"]["wheel"]
-    assert wheel["exclude"] == ["adapters/hermes"], wheel
+    assert wheel["exclude"] == ["adapters/native"], wheel
     sdist_only = data["tool"]["hatch"]["build"]["targets"]["sdist"]["only-include"]
     assert not any(p in {"scripts", "docs", "plugin", "tests"} for p in sdist_only), sdist_only
 

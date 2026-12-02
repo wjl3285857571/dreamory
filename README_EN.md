@@ -41,7 +41,7 @@ uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
 ```
 
 - hooks tier: one-command install into Claude Code lifecycle hooks: `python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>` — see `adapters/hooks/README.md`.
-- Native API tier: for hosts that provide a native memory-provider API, with per-turn delivery and capture by the host — the fullest capability. An example implementation ships in `adapters/hermes/` (for Hermes's `MemoryProvider`); any other host (e.g. DeepSeek Harness) only needs a thin translation shell under `adapters/` mapping to `core.*`.
+- Native API tier: for hosts that provide a native memory-provider API, with per-turn delivery and capture by the host — the fullest capability. A native API tier example implementation ships in `adapters/native/` (currently for Hermes's `MemoryProvider`); any other host (e.g. DeepSeek Harness) only needs a thin translation shell under `adapters/` mapping to `core.*`.
 - The MCP tier exposes the five core capabilities as standard MCP tools/resources with zero external dependencies — see `adapters/mcp/README.md`.
 
 ## How It Works
@@ -59,7 +59,7 @@ One host-agnostic `core/` engine, three adapter tiers:
 
 | Tier | Best for | Cost |
 | --- | --- | --- |
-| **Native API tier** (example: `adapters/hermes/`) | Hosts that provide a native memory-provider API (e.g. Hermes) and want per-turn delivery + automatic capture | The host must provide such an API |
+| **Native API tier** (example: `adapters/native/`) | Hosts that provide a native memory-provider API (e.g. Hermes) and want per-turn delivery + automatic capture | The host must provide such an API |
 | hooks `adapters/hooks/` (Claude Code first) | Hosts with lifecycle hooks | Session-start delivery only; capture depends on hooks firing |
 | MCP `adapters/mcp/` | Any MCP client, zero host changes | Pull-based: no automatic capture, no guaranteed delivery |
 
@@ -103,7 +103,7 @@ core/                 Host-agnostic core (zero external deps, stdlib only)
   reconcile.py        Read-only host memory reconciliation
   dream.py            Three-stage dream pipeline (prep -> staging -> commit)
 adapters/
-  hermes/             Example native-API adapter (for Hermes MemoryProvider)
+  native/             Native API tier example implementation (currently for Hermes's MemoryProvider)
   mcp/                Stdio JSON-RPC 2.0 MCP server
   hooks/              SessionStart / Stop lifecycle hooks
 examples/
@@ -140,6 +140,8 @@ For security issues, see [`SECURITY.md`](SECURITY.md).
 ## Tier Trade-offs (stated honestly)
 
 Compared with the native API tier (full capability), here is exactly what the other two tiers give up — read before adopting:
+
+> Note: the hooks and MCP tiers can be paired with an agent-side protocol (a skill / prompt pack) that has the agent actively pull delivery, write journal entries and run searches, recovering most day-to-day capability. What remains out of reach is only the host-level guarantee (no promise against a missed call or a crash).
 
 <details>
 <summary>hooks tier: three trade-offs</summary>

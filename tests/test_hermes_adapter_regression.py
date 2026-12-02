@@ -5,7 +5,7 @@
 - 链路 A（``plugin/`` 垫片链路）：下游消费方经 ``plugin.*`` 命名空间访问——即
   ``plugin.X is core.X`` 的 re-export 垫片（cron 脚本 ``python -m plugin.dream``、
   ``from plugin.config import ...`` 等非宿主消费方）。
-- 链路 B（``adapters/hermes/`` 协议链路）：Hermes 宿主经 ``DreamingMemoryProvider``
+- 链路 B（``adapters/native/`` 协议链路）：Hermes 宿主经 ``DreamingMemoryProvider``
   的协议方法访问（``initialize`` / ``sync_turn`` / ``prefetch`` / ``handle_tool_call`` /
   ``on_session_end`` / ``on_session_switch`` 等）；协议之外的面（config 写、dream_prep
   这类 cron/CLI 面）本适配层不暴露，由 ``core.*`` 直接提供。
@@ -26,7 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 # 链路 A 的入口：plugin.* 垫片（== core.*）。
-from plugin import DreamingMemoryProvider  # noqa: E402  (re-export from adapters.hermes)
+from plugin import DreamingMemoryProvider  # noqa: E402  (re-export from adapters.native)
 from plugin import config as pc  # noqa: E402
 from plugin import delivery as pd  # noqa: E402
 from plugin import dream as pdream  # noqa: E402
