@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/logo.png" alt="dreamory" width="520" />
+  <picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.png" /><img src="docs/assets/logo.png" alt="dreamory" width="520" /></picture>
   <h3>让记忆在梦里沉淀，让理解在醒时生长。</h3>
   <p><sub>为 AI Agent 而建的长期记忆层：存原文、记事、检索，每夜以一场梦，整理成有出处的综合理解。</sub></p>
   <p>
@@ -11,7 +11,7 @@
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
 
-<img src="docs/assets/banner.png" alt="dreamory banner" width="100%" />
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" /><img src="docs/assets/banner.png" alt="dreamory banner" width="100%" /></picture>
 
 ## 它是什么
 

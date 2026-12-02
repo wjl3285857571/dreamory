@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/logo.png" alt="dreamory" width="520" />
+  <picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.png" /><img src="docs/assets/logo.png" alt="dreamory" width="520" /></picture>
   <h3>Let memory settle in dreams, let understanding grow in waking.</h3>
   <p><sub>A long-term memory layer for AI agents — raw turns, journal and search by day; each night, a dream consolidates them into a sourced synthesis.</sub></p>
   <p>
@@ -11,7 +11,7 @@
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
 
-<img src="docs/assets/banner.png" alt="dreamory banner" width="100%" />
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" /><img src="docs/assets/banner.png" alt="dreamory banner" width="100%" /></picture>
 
 ## What It Is
 
