@@ -60,7 +60,7 @@ def test_is_available_false_on_invalid_json(home):
 # 3. 四个必答方法可调用、类型正确
 def test_four_required_methods(home):
     p = DreamingMemoryProvider()
-    assert isinstance(p.name, str) and p.name == "dreaming"
+    assert isinstance(p.name, str) and p.name == "dreamory"
     assert isinstance(p.is_available(), bool)
     assert p.initialize("sess-1", agent_identity="default") is None
     schemas = p.get_tool_schemas()
