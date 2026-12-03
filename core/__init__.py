@@ -13,6 +13,7 @@
 - ``core.journal``  — 跨会话通气日志（``journal.jsonl``）与 ``dreaming_record`` 工具
 - ``core.search``   — 醒时原文检索（只读，``dreaming_search`` 工具）
 - ``core.strength`` — 记忆强度账（旁路 ``strength.json``）与晋升/降权提名
+- ``core.retire``   — 冷热分层判定（关键词抽取 / 退休状态 / 命中打分，只读判定）
 - ``core.dream``    — 做梦流水线与关卡（prep / commit / 章节 / 收口）
 
 Hermes 协议翻译（``DreamingMemoryProvider`` / ``PROMPT_BLOCK``）在

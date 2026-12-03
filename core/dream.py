@@ -58,6 +58,7 @@ from typing import Any, Iterable, Optional
 from . import config
 from . import reconcile
 from .journal import FORMAT_VERSION, Journal, PEER_JOURNAL_FILENAME, display_ts
+from .retire import RETIRE_STREAK_THRESHOLD, analyze as retire_analyze
 from .strength import (StrengthLedger, demote_threshold, half_life_days,
                        promote_cross_day_threshold, promote_cross_session_threshold,
                        promote_use_count_threshold, promotion_candidates, red_line_patterns)
@@ -511,6 +512,28 @@ def dream_level(home: Optional[Path | str] = None, date: Optional[str] = None) -
     return info
 
 
+def _synth_entry_items(text: str) -> list[dict[str, Any]]:
+    """综合稿正文的每条 ``###`` 条目 → ``[{name, section, body}]``（正文原样，不清理）。"""
+    items: list[dict[str, Any]] = []
+    lines = text.splitlines()
+    n = len(lines)
+    section = ""
+    for i, line in enumerate(lines):
+        m2 = _H2_RE.match(line)
+        if m2:
+            section = m2.group(1)
+            continue
+        m3 = _H3_RE.match(line)
+        if not m3:
+            continue
+        j = i + 1
+        while j < n and not (_H2_RE.match(lines[j]) or _H3_RE.match(lines[j])):
+            j += 1
+        items.append({"name": _entry_base_name(m3.group(1)), "section": section,
+                      "body": "\n".join(lines[i + 1:j]).strip()})
+    return items
+
+
 def _dream_prep(home: Path, date: str,
                 dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
     dreaming_dir = home / "dreaming"
@@ -547,6 +570,13 @@ def _dream_prep(home: Path, date: str,
     pcs = promote_cross_session_threshold(cfg)
     promos = promotion_candidates(home, puc, pcd, pcs)
 
+    # -- 退休判定层（只读判定 + 旁路 retire_state.json；不搬移任何条目）---------
+    retire_info = retire_analyze(home, date, _synth_entry_items(syn_text), kept)
+    retired_hits = retire_info["retired_hits"]
+    retire_candidates = retire_info["retire_candidates"]
+    if not retire_info.get("state_saved", True):
+        _log(home, f"retire_state.json 写入失败（prep 照常继续）date={date}")
+
     # -- 当夜素材量分级 + 记录当日级别到 dream_levels.json ---------------------
     level_info = _classify_level(len(kept), kept_chars, home, date)
     _record_day_level(home, date, _day_level(len(kept), kept_chars, home))
@@ -562,7 +592,8 @@ def _dream_prep(home: Path, date: str,
                                       total_raw_chars, dup, kept, kept_chars,
                                       len(excluded_hit), strength_rows,
                                       nominations, hl, th, promos, puc, pcd, pcs,
-                                      level_info, reconcile_result),
+                                      level_info, reconcile_result,
+                                      retired_hits, retire_candidates),
                        encoding="utf-8")
 
     # -- backfill session_end gaps (phase-4 leftover; idempotent) -------------
@@ -587,6 +618,8 @@ def _dream_prep(home: Path, date: str,
         "promote_use_count_threshold": puc,
         "promote_cross_day_threshold": pcd,
         "promote_cross_session_threshold": pcs,
+        "retired_hits": retired_hits,
+        "retire_candidates": retire_candidates,
         "level": level_info["level"],
         "level_reason": level_info["reason"],
         "lean_streak": level_info["lean_streak"],
@@ -678,7 +711,9 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
                   threshold: float, promos: list[dict[str, Any]],
                   puc: int, pcd: int, pcs: int,
                   level_info: dict[str, Any],
-                  reconcile_result: Optional[dict[str, Any]] = None) -> str:
+                  reconcile_result: Optional[dict[str, Any]] = None,
+                  retired_hits: Optional[list[dict[str, Any]]] = None,
+                  retire_candidates: Optional[list[dict[str, Any]]] = None) -> str:
     lines: list[str] = [
         f"# {date} 备料包（dream input）",
         "",
@@ -719,6 +754,7 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
         ]
         lines += _render_strength_section(strength_rows, nominations, half_life, threshold)
         lines += _render_promotion_section(promos, puc, pcd, pcs)
+        lines += _render_retire_sections(retired_hits, retire_candidates)
         lines += _render_reconcile_section(reconcile_result)
         return "\n".join(lines)
     for idx, t in enumerate(kept, start=1):
@@ -736,6 +772,7 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
         ]
     lines += _render_strength_section(strength_rows, nominations, half_life, threshold)
     lines += _render_promotion_section(promos, puc, pcd, pcs)
+    lines += _render_retire_sections(retired_hits, retire_candidates)
     lines += _render_reconcile_section(reconcile_result)
     return "\n".join(lines)
 
@@ -801,6 +838,49 @@ def _render_promotion_section(promos: list[dict[str, Any]],
             span = f"{p['first_date']}~{p['last_date']}" if p["first_date"] else "—"
             lines.append(f"| {cell(p['text'])} | {p['use_count']} | "
                          f"{p['distinct_days']} | {p['distinct_sessions']} | {span} | {flag} |")
+    lines.append("")
+    return lines
+
+
+def _render_retire_sections(retired_hits: Optional[list[dict[str, Any]]],
+                            retire_candidates: Optional[list[dict[str, Any]]]) -> list[str]:
+    """退休库命中 + 退休候选两节（只提名，不搬移；搬移在关卡层）。"""
+    hits = retired_hits or []
+    candidates = retire_candidates or []
+    lines: list[str] = [
+        "",
+        "## 退休库命中",
+        "",
+        "> 退休条目（`dreams/RETIRED.md`）在当天素材里的命中情况。实义命中 = 命中词 ≥ 2 **或**",
+        "> 跨会话 ≥ 2；单个通用词只出现在一个会话里不算。",
+        "",
+        "| 退休条目 | 命中词 | 命中会话数 | 实义命中 |",
+        "|---|---|---|---|",
+    ]
+    if not hits:
+        lines.append("| （无退休条目） | | | |")
+    else:
+        for h in hits:
+            words = "、".join(h.get("hits") or []) or "—"
+            lines.append(f"| {h.get('name') or ''} | {words} | {h.get('sessions', 0)} | "
+                         f"{'是' if h.get('hit') else '否'} |")
+    lines += [
+        "",
+        "## 退休候选",
+        "",
+        "> 连续零命中满 "
+        f"{RETIRE_STREAK_THRESHOLD} 晚的条目进入候选（本批只提名，不搬移、不改正文）。",
+        "",
+        "| 条目 | 原节 | 连续零命中(晚) | 关键词 |",
+        "|---|---|---|---|",
+    ]
+    if not candidates:
+        lines.append("| （无候选） | | | |")
+    else:
+        for c in candidates:
+            words = "、".join(c.get("keywords") or []) or "—"
+            lines.append(f"| {c.get('name') or ''} | {c.get('section') or ''} | "
+                         f"{c.get('zero_streak', 0)} | {words} |")
     lines.append("")
     return lines
 
