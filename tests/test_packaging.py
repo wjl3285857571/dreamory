@@ -207,3 +207,54 @@ def test_wheel_includes_native_adapter():
         assert required in names, f"wheel 缺少 {required}"
     assert not any("sync_peer" in n for n in names), \
         "wheel 含 scripts/sync_peer.py（私有 6c 同步层不应进公共包）"
+
+
+# ---------------------------------------------------------------------------
+# 5. 退休区运行期数据不进 wheel / sdist
+# ---------------------------------------------------------------------------
+
+# 冷热分层（批次 3）：RETIRED.md 与 retire_state.json 都落在 <HERMES_HOME>/dreams/，
+# 是运行期数据，不属于代码分发面——仓库、构建配置、已有构建产物里都不该出现。
+RUNTIME_RETIRE_DATA = {"RETIRED.md", "retire_state.json"}
+
+
+def test_retire_runtime_data_not_in_package():
+    # ① 仓库不跟踪这两类运行期文件（它们只该出现在用户的 HERMES_HOME 下）
+    proc = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, f"git ls-files 失败：{proc.stderr}"
+    tracked = [p for p in proc.stdout.splitlines() if Path(p).name in RUNTIME_RETIRE_DATA]
+    assert tracked == [], f"运行期数据被仓库跟踪：{tracked}"
+
+    # ② 打包范围只含代码包，不含 dreams/ 数据目录
+    pyproject = REPO_ROOT / "pyproject.toml"
+    if tomllib is not None:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        targets = data["tool"]["hatch"]["build"]["targets"]
+        wheel_packages = list(targets["wheel"]["packages"])
+        sdist_only = list(targets["sdist"]["only-include"])
+        wheel_exclude = list(targets["wheel"].get("exclude", []))
+    else:
+        raw = pyproject.read_text(encoding="utf-8")
+        assert 'packages = ["core", "adapters"]' in raw
+        wheel_packages, sdist_only, wheel_exclude = ["core", "adapters"], ["core"], []
+    for entry in wheel_packages + sdist_only + wheel_exclude:
+        assert "dreams" not in entry, f"打包配置包含运行期数据目录：{entry}"
+    assert not any((REPO_ROOT / "core" / name).exists()
+                   for name in RUNTIME_RETIRE_DATA), "core/ 里不该有运行期数据文件"
+
+    # ③ 已构建产物（若有）里也不含这两类文件
+    dist = REPO_ROOT / "dist"
+    wheels = sorted(dist.glob("*.whl")) if dist.is_dir() else []
+    sdists = sorted(dist.glob("*.tar.gz")) if dist.is_dir() else []
+    offenders = []
+    for whl in wheels:
+        with zipfile.ZipFile(whl) as zf:
+            offenders += [f"{whl.name}:{n}" for n in zf.namelist()
+                          if Path(n).name in RUNTIME_RETIRE_DATA]
+    for sdist in sdists:
+        with tarfile.open(sdist) as tf:
+            offenders += [f"{sdist.name}:{m.name}" for m in tf.getmembers()
+                          if m.isfile() and Path(m.name).name in RUNTIME_RETIRE_DATA]
+    assert not offenders, f"wheel/sdist 含运行期数据：{offenders}"
+
