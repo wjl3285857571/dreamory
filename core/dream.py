@@ -58,7 +58,10 @@ from typing import Any, Iterable, Optional
 from . import config
 from . import reconcile
 from .journal import FORMAT_VERSION, Journal, PEER_JOURNAL_FILENAME, display_ts
-from .retire import RETIRE_STREAK_THRESHOLD, analyze as retire_analyze
+from .retire import (RETIRE_STREAK_THRESHOLD, analyze as retire_analyze,
+                     drop_retire_state_entry, extract_keywords, load_retired_entries,
+                     load_retired_text, load_retire_state, mark_restored,
+                     parse_retired, upsert_retired, write_retired_text)
 from .strength import (StrengthLedger, demote_threshold, half_life_days,
                        promote_cross_day_threshold, promote_cross_session_threshold,
                        promote_use_count_threshold, promotion_candidates, red_line_patterns)
@@ -84,7 +87,16 @@ DIARY_MAX_BYTES = 4096     # 4KB 硬顶
 SYNTHESIS_MAX_BYTES = 49152  # 48KB 硬顶
 CHANGES_DIRNAME = "changes"
 SYNTHESIS_STATE_FILENAME = "synthesis_state.json"
-CHANGES_OPS = ("add", "modify", "demote")   # 没有删除操作：demote 只标记，不移除条目
+CHANGES_OPS = ("add", "modify", "demote", "retire", "restore")
+# 变更单各 op 的必填字段：restore 的原节从 RETIRED.md 元信息取，不要求 op 里带 section。
+# 仍然**没有删除操作**：retire 是「原样搬进 RETIRED.md」的搬移，不是删除；restore 是搬回。
+CHANGES_OP_FIELDS = {
+    "add": ("section", "name", "reason", "source", "body"),
+    "modify": ("section", "name", "reason", "source", "old", "new"),
+    "demote": ("section", "name", "reason", "source"),
+    "retire": ("section", "name", "reason", "source"),
+    "restore": ("name", "reason", "source"),
+}
 DEMOTE_MARK = "〔已降权〕"
 # 受保护条目（pinned 机制）。名单落盘 dreams/pinned.json（初始为空）；
 # 综合稿条目带 pinned 标记（### 名字 📌pinned，稳定可解析）；关卡按名单+标记双重校验，
@@ -1082,7 +1094,13 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
             new_names = {name for _section, name in parse_synthesis(new_full_text)["entries"]}
             removed = sorted(old_names - new_names)
             if removed:
-                errors.append(f"整份 SYNTHESIS.md 删除了旧条目: {removed} → 拒收")
+                # 合法退休：被删条目已原样搬进 RETIRED.md 且未标记恢复 → 放行；其它删除照旧拒收
+                retired_names = {e["name"] for e in load_retired_entries(home)
+                                 if not e.get("restored")}
+                illegal = [n for n in removed if n not in retired_names]
+                if illegal:
+                    errors.append(f"整份 SYNTHESIS.md 删除了旧条目: {illegal} → 拒收"
+                                  f"（只有已搬进 RETIRED.md 的合法退休才放行）")
 
         # -- 深梦整份提交 pinned 缺失或被降级 → 整单拒收 --------------------------
         if protected:
@@ -1110,6 +1128,18 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
 
     if errors:
         return _commit_fail(home, date, errors, incremental=incremental)
+
+    # -- 退休搬移落盘：整份体检过关后才写 RETIRED.md / 摘 retire_state 账 ---------
+    # apply_change_order 只把搬移结果暂存在变更单上，没有在这里落盘，就是为了这一道。
+    if incremental and order is not None and order.get("_retired_staged"):
+        staged = order["_retired_staged"]
+        if not write_retired_text(home, str(staged.get("text") or "")):
+            errors.append("RETIRED.md 写入失败 → 拒收（综合稿与 staging 均未改）")
+        else:
+            for moved_name in staged.get("drop_state") or []:
+                drop_retire_state_entry(home, str(moved_name))
+        if errors:
+            return _commit_fail(home, date, errors, incremental=True)
 
     # -- 搬入正式目录 ----------------------------------------------------------
     move_pairs: list[tuple[Path, Path]] = [
@@ -1366,8 +1396,8 @@ def parse_synthesis(text: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _validate_change_order(order: Any, date: str, *, allow_empty_ops: bool = False) -> list[str]:
-    """变更单 schema 校验：{date, ops:[...]}，每条 op ∈ {add, modify, demote}，带理由与出处。
-    **没有删除操作**：条目只能被标记降权（demote），不能从综合稿里移除。"""
+    """变更单 schema 校验：{date, ops:[...]}，每条 op ∈ {add, modify, demote, retire, restore}，
+    带理由与出处。**没有删除操作**：demote 只标记不移除，retire 是原样搬进 RETIRED.md 的搬移。"""
     if not isinstance(order, dict):
         return [f"{CHANGES_FILENAME} 须是 JSON 对象 {{{{date, ops}}}}"]
     errors: list[str] = []
@@ -1382,14 +1412,12 @@ def _validate_change_order(order: Any, date: str, *, allow_empty_ops: bool = Fal
             continue
         kind = str(op.get("op") or "")
         if kind not in CHANGES_OPS:
-            errors.append(f"ops[{i}] 不认识的 op {kind!r}（只认 add / modify / demote，没有删除操作）")
+            errors.append(f"ops[{i}] 不认识的 op {kind!r}"
+                          f"（只认 add / modify / demote / retire / restore；没有删除操作）")
             continue
-        for field in ("section", "name", "reason", "source"):
+        for field in CHANGES_OP_FIELDS[kind]:
             if not str(op.get(field) or "").strip():
                 errors.append(f"ops[{i}] {kind} 缺 {field}（每条变更须带理由与出处）")
-        for field in {"add": ("body",), "modify": ("old", "new")}.get(kind, ()):
-            if not str(op.get(field) or ""):
-                errors.append(f"ops[{i}] {kind} 缺 {field}")
     return errors
 
 
@@ -1461,9 +1489,47 @@ def _ensure_index(lines: list[str]) -> list[str]:
     return lines[:first_h2] + block + lines[first_h2:]
 
 
-def _apply_op(lines: list[str], op: dict[str, Any], date: str, idx: int) -> tuple[list[str], list[str]]:
+def _entry_body_lines(lines: list[str], entry: dict[str, Any]) -> list[str]:
+    """条目标题与下一标题之间的正文行（原样；尾部用于分隔的空行不算正文）。"""
+    body = list(lines[entry["start"] + 1:entry["end"]])
+    while body and not body[-1].strip():
+        body.pop()
+    return body
+
+
+def _insert_entry(lines: list[str], name: str, section: str, body_lines: list[str]) -> list[str]:
+    """把 ``### name`` + 正文插到 ``section`` 节末尾，并在索引区按现有规则补一行。"""
+    sec = next((s for s in _synthesis_spans(lines)["sections"] if s["title"] == section), None)
+    if sec is None:
+        return lines
+    pos = sec["end"]
+    while pos > sec["start"] + 1 and lines[pos - 1].strip() == "":
+        pos -= 1
+    lines[pos:pos] = ["", f"### {name}", *body_lines]
+    items = _index_items(lines)
+    same_section = [item for item in items
+                    if item[2].lstrip(DEMOTE_MARK).startswith(section)]
+    at = (same_section[-1][0] + 1 if same_section else
+          (items[-1][0] + 1 if items else next(
+              i for i, line in enumerate(lines) if line.rstrip() == SYNTHESIS_INDEX_HEADING) + 1))
+    lines.insert(at, f"- **{name}** — {section}")
+    return lines
+
+
+def _retire_move_ctx(home: Optional[Path | str]) -> dict[str, Any]:
+    """搬移（retire / restore）在一张变更单里的暂存区：写完所有 op 才落盘。"""
+    return {
+        "home": Path(home) if home else None,
+        "retired_text": load_retired_text(home) if home else "",
+        "moved": False,
+        "drop_state": set(),
+    }
+
+
+def _apply_op(lines: list[str], op: dict[str, Any], date: str, idx: int,
+              ctx: Optional[dict[str, Any]] = None) -> tuple[list[str], list[str]]:
     kind = op["op"]
-    section = str(op["section"]).strip()
+    section = str(op.get("section") or "").strip()
     name = str(op["name"]).strip()
     tag = f"ops[{idx}] {kind}"
 
@@ -1479,17 +1545,70 @@ def _apply_op(lines: list[str], op: dict[str, Any], date: str, idx: int) -> tupl
             return lines, [f"{tag}：找不到节 {section!r}"]
         if any(e["name"] == name for e in _synthesis_spans(lines)["entries"]):
             return lines, [f"{tag}：条目 {name!r} 已存在"]
-        pos = sec["end"]
-        while pos > sec["start"] + 1 and lines[pos - 1].strip() == "":
-            pos -= 1
-        lines[pos:pos] = ["", f"### {name}", *str(op["body"]).rstrip("\n").split("\n")]
+        lines = _insert_entry(lines, name, section,
+                              str(op["body"]).rstrip("\n").split("\n"))
+        return lines, []
+
+    if kind == "retire":
+        if ctx is None or ctx.get("home") is None:
+            return lines, [f"{tag}：退休搬移需要 HERMES_HOME（才能写 dreams/RETIRED.md）"]
+        entry = find_entry()
+        if entry is None:
+            return lines, [f"{tag}：{section!r} 下找不到条目 {name!r}"]
+        body_lines = _entry_body_lines(lines, entry)
+        if not body_lines:
+            return lines, [f"{tag}：条目 {name!r} 正文为空，拒绝搬移"]
+        rec = (load_retire_state(ctx["home"]).get("entries") or {}).get(name) or {}
+        keywords = [str(k) for k in (rec.get("keywords") or []) if str(k).strip()]
+        if not keywords:
+            keywords = extract_keywords(name, "\n".join(body_lines))
+        streak = int(rec.get("zero_streak") or 0)
+        retired_on = f"{date}（连续 {streak} 晚零命中）" if streak else date
+        ctx["retired_text"] = upsert_retired(ctx["retired_text"], {
+            "name": name,
+            "section": section,
+            "retired_on": retired_on,
+            "keywords": keywords,
+            "last_hit": str(rec.get("last_hit") or ""),
+            "body_lines": body_lines,
+        })
+        ctx["moved"] = True
+        ctx["drop_state"].add(name)
+        # 从综合稿删除该 ### 段，再删对应索引行
+        del lines[entry["start"]:entry["end"]]
         items = _index_items(lines)
-        same_section = [item for item in items
-                        if item[2].lstrip(DEMOTE_MARK).startswith(section)]
-        at = (same_section[-1][0] + 1 if same_section else
-              (items[-1][0] + 1 if items else next(
-                  i for i, line in enumerate(lines) if line.rstrip() == SYNTHESIS_INDEX_HEADING) + 1))
-        lines.insert(at, f"- **{name}** — {section}")
+        hit = next((item for item in items if item[1] == name), None)
+        if hit is None:
+            return lines, [f"{tag}：条目 {name!r} 在索引区没有对应行（索引与正文不 1:1）"]
+        del lines[hit[0]]
+        return lines, []
+
+    if kind == "restore":
+        if ctx is None or ctx.get("home") is None:
+            return lines, [f"{tag}：恢复搬移需要 HERMES_HOME（才能读 dreams/RETIRED.md）"]
+        doc = next((e for e in parse_retired(ctx["retired_text"]) if e["name"] == name), None)
+        if doc is None:
+            return lines, [f"{tag}：RETIRED.md 里没有条目 {name!r}"]
+        if doc.get("restored"):
+            return lines, [f"{tag}：条目 {name!r} 已标记恢复，不重复搬回"]
+        target = str(doc.get("section") or "").strip()
+        if section and target and section != target:
+            return lines, [f"{tag}：{name!r} 的原节是 {target!r}，与 op 里的 {section!r} 不符"]
+        target = target or section
+        if not target:
+            return lines, [f"{tag}：{name!r} 的 RETIRED.md 元信息里没有「原节」，无法搬回"]
+        if any(e["name"] == name for e in _synthesis_spans(lines)["entries"]):
+            return lines, [f"{tag}：条目 {name!r} 已在综合稿里，不重复搬回"]
+        if not any(s["title"] == target for s in _synthesis_spans(lines)["sections"]):
+            return lines, [f"{tag}：原节 {target!r} 在综合稿里不存在 → 拒收（不许自己造节）"]
+        body_lines = [ln for ln in str(doc.get("body") or "").split("\n")]
+        if not body_lines:
+            return lines, [f"{tag}：{name!r} 在 RETIRED.md 里没有正文，无法搬回"]
+        lines = _insert_entry(lines, name, target, body_lines)
+        ctx["retired_text"] = mark_restored(
+            ctx["retired_text"], name, f"{date}（{str(op.get('reason') or '').replace(chr(10), ' ')}）")
+        ctx["moved"] = True
+        ctx["drop_state"].add(name)
         return lines, []
 
     entry = find_entry()
@@ -1520,14 +1639,26 @@ def _apply_op(lines: list[str], op: dict[str, Any], date: str, idx: int) -> tupl
     return lines, []
 
 
-def apply_change_order(text: str, order: dict[str, Any], date: str) -> tuple[str, list[str]]:
+def apply_change_order(text: str, order: dict[str, Any], date: str,
+                       *, home: Optional[Path | str] = None) -> tuple[str, list[str]]:
     """Apply one validated change order to a SYNTHESIS document. Returns ``(new_text,
-    errors)``; on any error the whole order is rejected (caller must keep the old text)."""
+    errors)``; on any error the whole order is rejected (caller must keep the old text).
+
+    带 ``home`` 时 retire / restore 的 RETIRED.md 改动先暂存到
+    ``order["_retired_staged"]``，由 ``dream_commit`` 在整份体检过关后统一落盘——
+    这样体检失败时 RETIRED.md 不会被半途改掉。
+    """
     lines = _ensure_index(text.split("\n"))
     errors: list[str] = []
+    ctx = _retire_move_ctx(home) if any(
+        str(op.get("op") or "") in ("retire", "restore")
+        for op in (order.get("ops") or []) if isinstance(op, dict)) else None
     for idx, op in enumerate(order.get("ops") or [], 1):
-        lines, errs = _apply_op(lines, op, date, idx)
+        lines, errs = _apply_op(lines, op, date, idx, ctx=ctx)
         errors.extend(errs)
+    if not errors and ctx is not None and ctx["moved"]:
+        order["_retired_staged"] = {"text": ctx["retired_text"],
+                                    "drop_state": sorted(ctx["drop_state"])}
     return "\n".join(lines), errors
 
 
@@ -1613,7 +1744,7 @@ def _apply_increment(home: Path, date: str, changes_path: Path,
     if mode["mode"] == "full":
         return "", None, [f"今晚须走整份（深梦：{mode['reason']}），不收 {CHANGES_FILENAME}"]
     new_text, errors = apply_change_order(
-        current.read_text(encoding="utf-8", errors="replace"), order, date)
+        current.read_text(encoding="utf-8", errors="replace"), order, date, home=home)
     if errors:
         return "", None, errors
     return new_text, order, synthesis_health_errors(new_text, protected_names or ())

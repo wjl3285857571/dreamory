@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from plugin.dream import dream_prep  # noqa: E402
 from core.retire import (  # noqa: E402
     HIT_MIN_KEYWORDS,
     HIT_MIN_SESSIONS,
+    KEYWORDS_VERSION,
     RETIRE_STREAK_THRESHOLD,
     analyze,
     build_day_material,
@@ -85,6 +87,84 @@ def test_extract_keywords_excludes_stopword_only_text():
     words = extract_keywords("就是", "他我你这就是已经所以但是")
     assert all(w not in {"就是", "已经", "所以", "但是"} for w in words)
     assert len(words) <= 6
+
+
+# ---------------------------------------------------------------------------
+# 1b. 关键词抽取（批次 2 附加要求）：去 Markdown 标记 / 不产截断词 / 泛词剔除 / 版本重抽
+# ---------------------------------------------------------------------------
+
+_MARK_RE = re.compile(r"[*`#「」『』“”‘’]")
+
+
+def _strip_marks(text: str) -> str:
+    return _MARK_RE.sub("", text)
+
+
+def _assert_clean_keywords(words: list[str], name: str, body: str) -> None:
+    assert 3 <= len(words) <= 6, words
+    assert len(set(words)) == len(words), f"关键词有重复：{words}"
+    clean_text = _strip_marks(name + "\n" + body)
+    for w in words:
+        assert not (set(w) & set("**`#「」『』“”‘’")), f"关键词带 Markdown 标记：{w}"
+        # 不产截断词：每个词都必须是原文（去标记后）里的完整片段
+        assert w in clean_text, f"关键词 {w!r} 在原文里找不到 → 截断词"
+
+
+def test_keywords_strip_markdown_and_never_truncate():
+    """带 ** / 「」 的正文与长名字：关键词不带标记、不产截断词、泛词不进结果。"""
+    name = "1. 他一直在防虚假：为什么每次都要独立验证"
+    body = ("**不能靠撒谎制造亲密**，收藏和摘抄不是自传；从第一天防到现在，"
+            "「独立验收官」这个说法一直没变。先加一条规则，再加一条规则。")
+    words = extract_keywords(name, body)
+    _assert_clean_keywords(words, name, body)
+    # 截断词 / 泛词一律不进结果
+    for bad in ("第一天防到现", "一样重", "先加", "一直在防", "**不能靠撒谎制造亲密**"):
+        assert bad not in words, f"坏关键词进了结果：{bad} / {words}"
+
+
+def test_keywords_keep_quoted_phrase_and_latin_proper_noun():
+    name = "10. 「做在哪一层」为什么重要"
+    body = "opendesign 与 magpie 都踩过 128k 墙，Antigravity 走 agy。"
+    words = extract_keywords(name, body)
+    _assert_clean_keywords(words, name, body)
+    assert "opendesign" in words and "magpie" in words
+    assert "做在哪一层" in words  # 引号内短语（去「」后）整条保留
+
+
+def test_keywords_reextracted_when_version_mismatch(home):
+    """旧数据（无 keywords_version / 坏关键词）在读到时重新抽并覆盖。"""
+    state = {"version": 1, "entries": {"海鸥": {
+        "section": "一、项目", "keywords": ["**坏的**", "第一天防到现"],
+        "first_seen": "2026-12-01", "zero_streak": 3,
+        "last_checked": "2026-12-03", "last_hit": "",
+    }}}
+    save_retire_state(home, state)  # 无 keywords_version → 读回 0
+    entries = [{"name": "海鸥", "section": "一、项目",
+                "body": "海鸥项目的部署端口是 18422，日志在「构建目录」。"}]
+    info = analyze(home, "2026-12-04", entries, [])
+    rec = info["state"]["entries"]["海鸥"]
+    assert rec["keywords_version"] == KEYWORDS_VERSION
+    assert "**坏的**" not in rec["keywords"] and "第一天防到现" not in rec["keywords"]
+    assert rec["zero_streak"] == 4, "重抽关键词不能动 streak 账"
+    assert rec["first_seen"] == "2026-12-01", "重抽关键词不能改 first_seen"
+
+
+def test_keywords_on_real_synthesis_are_clean():
+    """真实综合稿上跑一遍抽取（只读）：不带标记、不产截断词、泛词不进结果。"""
+    real = Path.home() / ".hermes" / "dreams" / "SYNTHESIS.md"
+    if not real.is_file():
+        pytest.skip("本机没有真实 SYNTHESIS.md")
+    sys.path.insert(0, str(REPO_ROOT))
+    from core.dream import _synth_entry_items  # noqa: E402
+
+    text = real.read_text(encoding="utf-8", errors="replace")
+    items = _synth_entry_items(text)
+    assert items, "真实综合稿里没有条目"
+    for item in items:
+        words = extract_keywords(item["name"], item["body"])
+        _assert_clean_keywords(words, item["name"], item["body"])
+        for bad in ("先加", "一直在防", "一样重"):
+            assert bad not in words, f"{item['name']}: 泛词进了结果 {bad}"
 
 
 # ---------------------------------------------------------------------------
@@ -284,8 +364,9 @@ def test_dream_prep_emits_retire_fields_and_sections(home):
     assert state["version"] == 1
     assert "海鸥" in state["entries"]
     rec = state["entries"]["海鸥"]
-    assert set(rec) == {"section", "keywords", "first_seen", "zero_streak",
-                        "last_checked", "last_hit"}
+    assert set(rec) == {"section", "keywords", "keywords_version", "first_seen",
+                        "zero_streak", "last_checked", "last_hit"}
+    assert rec["keywords_version"] == KEYWORDS_VERSION
     assert rec["first_seen"] == DATE
 
 

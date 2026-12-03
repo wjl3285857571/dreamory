@@ -1,6 +1,6 @@
-"""记忆冷热分层——退休判定层（只读判定，不动综合稿）。
+"""记忆冷热分层——退休判定层 + RETIRED.md 读写。
 
-本模块只负责**判定**：
+判定（批次 1）：
 
 - ``extract_keywords(name, body)``     条目的检索关键词（3–6 个词，去重保序）
 - ``load_retire_state`` / ``save_retire_state``   旁路状态 ``dreams/retire_state.json``
@@ -8,13 +8,18 @@
 - ``analyze``                          每晚 prep 的入口：算出 ``retired_hits`` 与
                                        ``retire_candidates``，并推进 ``zero_streak``
 
-**红线**：这里没有任何删改综合稿 / RETIRED.md 正文的路径；只有 ``retire_state.json``
-一个旁路文件的写权。搬移（retire / restore）在批次 2 的关卡层实现。
+搬移（批次 2）：``parse_retired`` / ``upsert_retired`` / ``mark_restored`` /
+``render_retired`` / ``write_retired_text`` —— 关卡层的 retire / restore 只借用这些
+纯文本操作，落盘时机由 ``core.dream`` 决定（整份体检过关后才写）。
+
+**红线**：``extract_keywords`` / ``upsert_retired`` / ``mark_restored`` 只搬运、不改条目
+正文一个字；``RETIRED.md`` 的条目只加「恢复」标记，永不删除。
 
 状态文件结构（任务书 3.4）::
 
     {"version": 1,
      "entries": {"<条目名>": {"section": ..., "keywords": [...],
+                              "keywords_version": 1,
                               "first_seen": "YYYY-MM-DD", "zero_streak": 0,
                               "last_checked": "YYYY-MM-DD", "last_hit": ""}}}
 
@@ -48,6 +53,8 @@ HIT_MIN_SESSIONS = 2
 
 KEYWORDS_MIN = 3
 KEYWORDS_MAX = 6
+# 关键词抽取算法版本：写进 retire_state.json 每条；读到版本不符 / 缺字段 → 重新抽取并覆盖
+KEYWORDS_VERSION = 1
 
 # 停用词：单字代词/虚词 + 常见两字虚词/泛词（任务书 3.2 给的样例都在里面）
 STOPWORDS: frozenset[str] = frozenset({
@@ -68,18 +75,32 @@ STOPWORDS: frozenset[str] = frozenset({
     "被", "从", "对", "向", "给", "为", "以", "于", "上", "下", "里", "中",
     "又", "再", "才", "很", "更", "最", "不", "没", "会", "能", "要", "得",
     "有", "无", "这", "那", "着", "过", "吗", "呢", "吧", "啊", "呀", "么",
+    # 泛词/顺序词（任务书批次 2 附加要求点名：先、还 这类不进结果）
+    "先", "还", "但", "一定", "这次", "那些",
 })
 
+# 首尾都不该出现的功能字：以它们开头的片段（如「想面」「但砍」）或结尾的（「第一天防到」）
+# 一律整段丢弃，不做截断。
+_EDGE_JUNK: frozenset[str] = frozenset(
+    "到从把被让给向对和与及而就也都还很太更最要会能得着过了的地在是有着没不又再才想个但使跟于以为"
+)
+
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
-_LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]{1,}")
-_QUOTE_RE = re.compile(r"「([^」\n]{2,20})」")
-_SPLIT_RE = re.compile(r"[\s、，,。；;：:·•\-—–/\\|（）()【】\[\]{}<>《》\"'“”‘’!！?？~～]+")
-# 长句切分用的连接字（不参与关键词本身）
-_CONNECTIVES = "的了在是和与就有都也而及其把被从对向给这那我你他她它们想要会能得过着"
-# 正文片段额外按方位/数量词切开（只用于正文，避免把「上海」这类名字切坏）
-_BODY_CONNECTIVES = _CONNECTIVES + "里中上下多少内外"
-# 正文候选词首尾再剥一层虚/程度字（同样只用于正文）
-_BODY_EDGE = "不很太都也多少里中上下内外"
+# 英文专有词：≥3 字符（opendesign / magpie / Antigravity）
+_LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]{2,}")
+# 引号短语（「」与 “”）
+_QUOTE_RE = re.compile(r"「([^」\n]{1,40})」|“([^”\n]{1,40})”")
+# Markdown 标记：抽取前一律剥掉（**、`、#、引号本身也剥，只留里面的字）
+_MARK_RE = re.compile(r"[*`#「」『』“”‘’]")
+
+_SEG_MIN, _SEG_MAX = 2, 6      # 单个中文片段只收 2–6 字，超长整段丢弃（绝不截断）
+_QUOTE_MAX = 12                # 引号短语去标记后 ≤12 字才收
+
+_STOPWORDS_SORTED = sorted(STOPWORDS, key=len, reverse=True)
+_STOP_SINGLE_CHARS = frozenset(w for w in STOPWORDS if len(w) == 1)
+_STOP_BY_FIRST: dict[str, list[str]] = {}
+for _word in _STOPWORDS_SORTED:
+    _STOP_BY_FIRST.setdefault(_word[0], []).append(_word)
 
 
 def _today(now: Optional[datetime.date] = None) -> str:
@@ -96,52 +117,71 @@ def retired_path(home: Path | str) -> Path:
     return Path(home) / "dreams" / RETIRED_FILENAME
 
 
-# ---------------------------------------------------------------------------
-# 关键词抽取（任务书 3.2）
-# ---------------------------------------------------------------------------
-
-def _strip_connectives(chunk: str, connectives: str = _CONNECTIVES) -> str:
-    """去掉首尾的连接/虚词字符（只切边，不动中间）。"""
-    return chunk.strip(connectives)
+def _strip_marks(text: str) -> str:
+    """剥掉 Markdown / 引号标记，只留文字（关键词必须能对上干净正文）。"""
+    return _MARK_RE.sub("", str(text or ""))
 
 
-def _chunk_candidates(chunk: str, connectives: str = _CONNECTIVES,
-                      extra_edge: str = "") -> list[str]:
-    """一个连续 CJK 串 → 候选词：2–6 字直接成词；更长则按连接字切开再取。"""
+def _cut_on_stopwords(chunk: str) -> list[str]:
+    """一段连续中文按停用词边界切开（停用词本身不留在任何片段里）。"""
+    segs: list[str] = []
+    buf: list[str] = []
+    i = 0
+    while i < len(chunk):
+        hit = ""
+        for word in _STOP_BY_FIRST.get(chunk[i], ()):
+            if chunk.startswith(word, i):
+                hit = word
+                break
+        if hit:
+            if buf:
+                segs.append("".join(buf))
+                buf = []
+            i += len(hit)
+            continue
+        buf.append(chunk[i])
+        i += 1
+    if buf:
+        segs.append("".join(buf))
+    return segs
+
+
+def _segments(text: str) -> list[str]:
+    """中文片段：先剥标记，再按中文标点/空白切，再按停用词切。不做任何截断。"""
     out: list[str] = []
-    chunk = _strip_connectives(chunk, connectives)
-    if not chunk:
-        return out
-
-    def take(part: str) -> None:
-        if extra_edge:
-            part = part.strip(extra_edge)
-        if len(part) >= 2:
-            out.append(part if len(part) <= 6 else part[:6])
-
-    if len(chunk) <= 6:
-        take(chunk)
-        return out
-    parts = re.split(f"[{connectives}]", chunk)
-    for part in parts:
-        take(part.strip())
+    for run in _CJK_RE.findall(_strip_marks(text)):
+        out.extend(_cut_on_stopwords(run))
     return out
 
 
-def _usable(word: str) -> bool:
-    word = word.strip()
-    if len(word) < 2:
+def _usable_segment(seg: str) -> bool:
+    """整段可用：长度 2–6 且首尾都是实义字（不做截断，不合就整段丢）。"""
+    if not (_SEG_MIN <= len(seg) <= _SEG_MAX):
         return False
-    return word not in STOPWORDS
+    if seg in STOPWORDS:
+        return False
+    if seg[0] in _STOP_SINGLE_CHARS or seg[-1] in _STOP_SINGLE_CHARS:
+        return False
+    return seg[0] not in _EDGE_JUNK and seg[-1] not in _EDGE_JUNK
+
+
+def _quoted_phrases(text: str) -> list[str]:
+    """引号内短语（去标记后 ≤12 字；超长整条丢弃，不截断）。"""
+    out: list[str] = []
+    for m in _QUOTE_RE.finditer(str(text or "")):
+        phrase = _strip_marks(m.group(1) or m.group(2) or "").strip()
+        if 2 <= len(phrase) <= _QUOTE_MAX:
+            out.append(phrase)
+    return out
 
 
 def extract_keywords(name: str, body: str = "", *,
                      min_words: int = KEYWORDS_MIN,
                      max_words: int = KEYWORDS_MAX) -> list[str]:
-    """抽取条目关键词：引号短语 > 条目名实义词 > 正文专有名词，去重保序，取 3–6 个。
+    """抽取条目关键词：条目名实义片段 > 正文英文专有词 > 引号短语 > 正文实义片段。
 
-    没有分词器依赖，走确定性启发式（CJK 串按 2–6 字 + 连接字切分，Latin 词按原样）。
-    ``min_words`` 只影响「够不够」的语义；返回值可能少于 ``max_words``（素材太短时）。
+    去重保序，取 3–6 个；**只产原文里能找到的完整片段**，绝不产出截断词。
+    没有分词器依赖，走确定性启发式。
     """
     name = str(name or "")
     body = str(body or "")
@@ -149,10 +189,10 @@ def extract_keywords(name: str, body: str = "", *,
     seen: set[str] = set()
 
     def push(word: str) -> None:
-        word = word.strip()
-        if not word or len(word) > 20:
+        word = _strip_marks(word).strip()
+        if not (_SEG_MIN <= len(word) <= _QUOTE_MAX):
             return
-        if not _usable(word):
+        if word in STOPWORDS:
             return
         key = word.lower()
         if key in seen:
@@ -160,36 +200,32 @@ def extract_keywords(name: str, body: str = "", *,
         seen.add(key)
         ordered.append(word)
 
-    # ① 引号短语（条目名优先，其次正文）——「」里的东西通常就是专有说法
-    for quoted in _QUOTE_RE.findall(name) + _QUOTE_RE.findall(body[:4000]):
-        push(_strip_connectives(quoted))
+    # ① 条目名里的实义片段（2–6 字，去停用词）+ 英文词
+    for seg in _segments(name):
+        if _usable_segment(seg):
+            push(seg)
+    for latin in _LATIN_RE.findall(_strip_marks(name)):
+        push(latin)
 
-    # ② 条目名的实义词
-    for seg in _SPLIT_RE.split(name):
-        if not seg.strip():
-            continue
-        for chunk in _CJK_RE.findall(seg):
-            for cand in _chunk_candidates(chunk):
-                push(cand)
-        for latin in _LATIN_RE.findall(seg):
-            push(latin)
-        if len(ordered) >= max_words:
-            break
-
-    # ③ 正文的专有名词（CJK 串 + Latin 词），正文只扫前 4000 字
+    # ② 正文里的英文专有词（≥3 字符）
     if len(ordered) < max_words:
-        for seg in _SPLIT_RE.split(body[:4000]):
-            if not seg.strip():
-                continue
-            for chunk in _CJK_RE.findall(seg):
-                for cand in _chunk_candidates(chunk, _BODY_CONNECTIVES, _BODY_EDGE):
-                    push(cand)
-                if len(ordered) >= max_words:
-                    break
-            for latin in _LATIN_RE.findall(seg):
-                push(latin)
-                if len(ordered) >= max_words:
-                    break
+        for latin in _LATIN_RE.findall(_strip_marks(body[:4000])):
+            push(latin)
+            if len(ordered) >= max_words:
+                break
+
+    # ③ 引号内短语（条目名优先，其次正文）
+    if len(ordered) < max_words:
+        for phrase in _quoted_phrases(name) + _quoted_phrases(body[:4000]):
+            push(phrase)
+            if len(ordered) >= max_words:
+                break
+
+    # ④ 正文实义片段（补足 3–6 个；仍然只收完整 2–6 字片段）
+    if len(ordered) < max_words:
+        for seg in _segments(body[:4000]):
+            if _usable_segment(seg):
+                push(seg)
             if len(ordered) >= max_words:
                 break
 
@@ -227,6 +263,7 @@ def load_retire_state(home: Path | str) -> dict[str, Any]:
             "section": str(rec.get("section") or ""),
             "keywords": [str(k) for k in keywords if str(k).strip()]
                         if isinstance(keywords, list) else [],
+            "keywords_version": _as_int(rec.get("keywords_version")),
             "first_seen": str(rec.get("first_seen") or ""),
             "zero_streak": _as_int(rec.get("zero_streak")),
             "last_checked": str(rec.get("last_checked") or ""),
@@ -264,24 +301,37 @@ def save_retire_state(home: Path | str, state: dict[str, Any]) -> bool:
 _H2_RE = re.compile(r"^## (?!#)(.+?)\s*$")
 _H3_RE = re.compile(r"^### (?!#)(.+?)\s*$")
 _META_RE = re.compile(r"^-\s*(原节|退休|关键词|最近命中|恢复)\s*[:：]\s*(.*?)\s*$")
+_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 _RETIRED_SECTION_TITLE = "退休条目"
+
+RETIRED_PREAMBLE = (
+    "# RETIRED · 退休条目库\n\n"
+    "> 不进每轮注入。条目原样搬入，正文一字不改。\n"
+    "> 搬回综合稿时保留条目并追加一行「恢复」标记，不删除。\n\n"
+    "## 退休条目\n"
+)
 
 
 def parse_retired(text: str) -> list[dict[str, Any]]:
     """解析 RETIRED.md 的「退休条目」节 → [{name, section, retired_on, keywords,
-    last_hit, restored, body}]。正文原样保留（不做任何清理）。"""
+    last_hit, restored, restored_on, body}]。正文原样保留（不做任何清理）。
+
+    元信息只认小标题之后、第一个空行之前那段；正文里以 ``- `` 开头的行一律算正文
+    （条目正文里的列表不能被当成元信息吞掉）。
+    """
     entries: list[dict[str, Any]] = []
     section = ""
     current: Optional[dict[str, Any]] = None
     body_lines: list[str] = []
+    in_meta = False
 
     def flush() -> None:
-        nonlocal current, body_lines
+        nonlocal current, body_lines, in_meta
         if current is None:
             return
         current["body"] = "\n".join(body_lines).strip()
         entries.append(current)
-        current, body_lines = None, []
+        current, body_lines, in_meta = None, [], False
 
     for line in text.splitlines():
         m2 = _H2_RE.match(line)
@@ -294,27 +344,38 @@ def parse_retired(text: str) -> list[dict[str, Any]]:
             flush()
             if section == _RETIRED_SECTION_TITLE:
                 current = {"name": m3.group(1).strip(), "section": "", "retired_on": "",
-                           "keywords": [], "last_hit": "", "restored": False, "body": ""}
+                           "keywords": [], "last_hit": "", "restored": False,
+                           "restored_on": "", "body": ""}
+                in_meta = True
             continue
         if current is None:
             continue
-        m = _META_RE.match(line)
-        if m:
-            key, value = m.group(1), m.group(2)
-            if key == "原节":
-                current["section"] = value
-            elif key == "退休":
-                current["retired_on"] = value
-            elif key == "关键词":
-                current["keywords"] = [w.strip() for w in re.split(r"[、,，/]", value)
-                                       if w.strip()]
-            elif key == "最近命中":
-                current["last_hit"] = value
-            elif key == "恢复":
-                current["restored"] = True
+        if in_meta:
+            if not line.strip():
+                in_meta = False
+                continue
+            m = _META_RE.match(line)
+            if m:
+                key, value = m.group(1), m.group(2)
+                if key == "原节":
+                    current["section"] = value
+                elif key == "退休":
+                    current["retired_on"] = value
+                elif key == "关键词":
+                    current["keywords"] = [w.strip() for w in re.split(r"[、,，/]", value)
+                                           if w.strip()]
+                elif key == "最近命中":
+                    current["last_hit"] = value
+                elif key == "恢复":
+                    current["restored"] = True
+                    found = _DATE_RE.search(value)
+                    current["restored_on"] = found.group(1) if found else value
+                continue
+            if line.lstrip().startswith("- "):
+                continue  # 元信息区里未来扩展的行，不算正文
+            in_meta = False  # 没有空行的旧格式：这一行就是正文首行
+            body_lines.append(line)
             continue
-        if line.lstrip().startswith("- "):
-            continue  # 元信息区的其它行（以后扩展）不算正文
         body_lines.append(line)
     flush()
     return entries
@@ -327,6 +388,116 @@ def load_retired_entries(home: Path | str) -> list[dict[str, Any]]:
     except (FileNotFoundError, OSError):
         return []
     return parse_retired(text)
+
+
+def load_retired_text(home: Path | str) -> str:
+    """读 ``dreams/RETIRED.md`` 原文；不存在 → 空串（只读，不创建）。"""
+    try:
+        return retired_path(home).read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, OSError):
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# RETIRED.md 写入（批次 2 关卡层：搬入 / 标记恢复）
+#
+# 红线：正文一字不改；条目只加标记不删除；同名再次退休更新元信息，不新增重复条目。
+# ---------------------------------------------------------------------------
+
+def _retired_prefix(text: str) -> str:
+    """保留 ``## 退休条目`` 之前的抬头（含该行）；文件不存在/格式不认识 → 默认抬头。"""
+    if not text or not text.strip():
+        return RETIRED_PREAMBLE
+    heading = f"## {_RETIRED_SECTION_TITLE}"
+    idx = text.find(heading)
+    if idx < 0:
+        return RETIRED_PREAMBLE
+    end = text.find("\n", idx)
+    return text[: end + 1] if end >= 0 else text
+
+
+def _render_entry(entry: dict[str, Any]) -> str:
+    body_lines = list(entry.get("body_lines") or [])
+    if not body_lines:
+        body_lines = str(entry.get("body") or "").split("\n")
+    lines = [
+        f"### {entry['name']}",
+        f"- 原节：{entry.get('section', '')}",
+        f"- 退休：{entry.get('retired_on', '')}",
+        f"- 关键词：{'、'.join(entry.get('keywords') or [])}",
+        f"- 最近命中：{entry.get('last_hit') or '无'}",
+    ]
+    if entry.get("restored_on"):
+        lines.append(f"- 恢复：{entry['restored_on']}")
+    lines.append("")
+    lines.extend(body_lines)
+    return "\n".join(lines)
+
+
+def render_retired(entries: Iterable[dict[str, Any]], preamble: Optional[str] = None) -> str:
+    """把条目列表渲染成 RETIRED.md 全文（抬头 + 「退休条目」节）。"""
+    head = RETIRED_PREAMBLE if preamble is None else preamble
+    blocks = [_render_entry(e) for e in entries]
+    text = head.rstrip("\n")
+    if blocks:
+        text += "\n\n" + "\n\n".join(blocks)
+    return text.rstrip("\n") + "\n"
+
+
+def upsert_retired(text: str, entry: dict[str, Any]) -> str:
+    """把一条退休条目写进 RETIRED.md：同名 → 更新元信息与正文、清「恢复」标记，不新增重复条目。"""
+    entries = parse_retired(text)
+    preamble = _retired_prefix(text)
+    for i, existing in enumerate(entries):
+        if existing["name"] != entry["name"]:
+            continue
+        merged = dict(existing)
+        for key in ("section", "retired_on", "keywords", "last_hit", "body_lines"):
+            if key in entry:
+                merged[key] = entry[key]
+        merged["restored_on"] = ""  # 再次退休：条目重新生效，恢复标记必须清掉
+        merged["restored"] = False
+        entries[i] = merged
+        return render_retired(entries, preamble)
+    entries.append(dict(entry))
+    return render_retired(entries, preamble)
+
+
+def mark_restored(text: str, name: str, note: str) -> str:
+    """在 RETIRED.md 里给条目追加「恢复」标记（不删除条目、不动正文）。"""
+    entries = parse_retired(text)
+    preamble = _retired_prefix(text)
+    for existing in entries:
+        if existing["name"] == name:
+            existing["restored"] = True
+            existing["restored_on"] = note
+            return render_retired(entries, preamble)
+    return text
+
+
+def write_retired_text(home: Path | str, text: str) -> bool:
+    """原子落盘 ``dreams/RETIRED.md``；失败返回 False（由调用方决定是否拒收）。"""
+    path = retired_path(home)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".md.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def drop_retire_state_entry(home: Path | str, name: str) -> None:
+    """条目搬出综合稿（退休 / 恢复）后把它的 streak 账从 retire_state.json 摘掉；失败静默。
+
+    账只跟综合稿正文里的条目走：留下旧 streak 会让同名条目以后被加回来时直接误判退休。
+    """
+    state = load_retire_state(home)
+    entries = state.get("entries") or {}
+    if name in entries:
+        entries.pop(name, None)
+        save_retire_state(home, state)
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +597,7 @@ def update_entries(state: dict[str, Any], synth_entries: Iterable[dict[str, Any]
             rec = {
                 "section": section,
                 "keywords": keywords or [name],
+                "keywords_version": KEYWORDS_VERSION,
                 "first_seen": today,
                 "zero_streak": 0,
                 "last_checked": "",
@@ -433,8 +605,11 @@ def update_entries(state: dict[str, Any], synth_entries: Iterable[dict[str, Any]
             }
             entries[name] = rec
         else:
-            if not rec.get("keywords"):
+            # 版本不符 / 缺关键词 → 用现行算法重抽并覆盖（旧数据里的坏关键词不能留）
+            if (_as_int(rec.get("keywords_version")) != KEYWORDS_VERSION
+                    or not rec.get("keywords")):
                 rec["keywords"] = provided or extract_keywords(name, body) or [name]
+                rec["keywords_version"] = KEYWORDS_VERSION
             rec["section"] = section
 
         result = score_hits({"name": name, "keywords": rec.get("keywords") or []},
@@ -474,6 +649,8 @@ def analyze(home: Path | str, date: str,
 
     retired_hits: list[dict[str, Any]] = []
     for entry in load_retired_entries(home):
+        if entry.get("restored"):
+            continue  # 已搬回综合稿的条目不再参与退休库命中（它按综合稿条目算）
         keywords = entry.get("keywords") or extract_keywords(entry["name"], entry.get("body", ""))
         retired_hits.append(score_hits({"name": entry["name"], "keywords": keywords},
                                        material))
