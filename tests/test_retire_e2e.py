@@ -229,14 +229,40 @@ def test_end_to_end_retire_then_restore(home):
     assert set(index_names) == set(body_names) == {TARGET, OTHER}
     assert synthesis_health_errors(final) == []
 
-    # RETIRED.md：条目保留、正文不动、只多一行「恢复」；账也摘掉
+    # RETIRED.md：条目已移除，不留底稿；账也摘掉
     entries = parse_retired(_retired(home))
-    assert len(entries) == 1 and entries[0]["name"] == TARGET
-    assert entries[0]["body"] == TARGET_BODY
-    assert entries[0]["restored"] is True
-    assert f"- 恢复：{RESTORE_DATE}" in _retired(home)
+    assert entries == []
+    assert TARGET not in _retired(home)
     assert TARGET not in load_retire_state(home)["entries"]
 
     # RETIRED.md 是运行期数据，不跟着 commit 搬进 staging / dreams 以外的位置
     assert (home / "dreams" / "RETIRED.md").is_file()
     assert not (home / "dreaming" / "dream_staging" / RESTORE_DATE / "RETIRED.md").exists()
+
+
+def test_consolidate_includes_retired_hits_and_candidates(tmp_path):
+    """双机收口备料包同样产出「退休库命中」与「退休候选」两节。"""
+    from core.dream import dream_consolidate
+
+    home = tmp_path / "hermes"
+    (home / "dreams" / "chapters").mkdir(parents=True)
+    (home / "dreams" / "SYNTHESIS.md").write_text(SYNTH, encoding="utf-8")
+    (home / "dreams" / "RETIRED.md").write_text(
+        "# RETIRED · 退休条目库\n\n## 退休条目\n\n"
+        "### 冷库旧事\n- 原节：一、他是谁\n- 退休：2026-11-01\n"
+        "- 关键词：海鸥、码头\n- 最近命中：无\n\n"
+        "冷库旧事正文。\n",
+        encoding="utf-8",
+    )
+    (home / "dreams" / "chapters" / "2026-12-03-alpha.md").write_text(
+        "# 2026-12-03 alpha 章节\n\n今天去了码头看海鸥。\n", encoding="utf-8",
+    )
+    res = dream_consolidate("2026-12-03", home=home)
+    assert res["ok"] is True, res
+    hits = {h["name"]: h for h in res["retired_hits"]}
+    assert hits["冷库旧事"]["hit"] is True
+    assert "海鸥" in hits["冷库旧事"]["specific_hits"]
+    text = Path(res["output"]).read_text(encoding="utf-8")
+    assert "## 退休库命中" in text
+    assert "## 退休候选" in text
+    assert "冷库旧事" in text

@@ -124,10 +124,10 @@ def test_keywords_strip_markdown_and_never_truncate():
 
 def test_keywords_keep_quoted_phrase_and_latin_proper_noun():
     name = "10. 「做在哪一层」为什么重要"
-    body = "opendesign 与 magpie 都踩过 128k 墙，Antigravity 走 agy。"
+    body = "fastapi 与 redis 都踩过超时墙，postgres 走连接池。"
     words = extract_keywords(name, body)
     _assert_clean_keywords(words, name, body)
-    assert "opendesign" in words and "magpie" in words
+    assert "fastapi" in words and "redis" in words
     assert "做在哪一层" in words  # 引号内短语（去「」后）整条保留
 
 
@@ -427,12 +427,12 @@ from core.retire import (  # noqa: E402
 
 def test_classify_keyword_specific_vs_generic():
     # 标识符 / 英文词 / 引号短语里的专有中文名词 → specific
-    for word in ("SOUL.md", "ECONNRESET", "workbuddy-ai", "opendesign", "夸克", "闲鱼",
+    for word in ("SOUL.md", "ECONNRESET", "my-service", "fastapi", "夸克", "闲鱼",
                  "杜比视界", "自传"):
         assert classify_keyword(word) == SPECIFIC, word
     # 抽象/高频词 → generic
     for word in ("成功", "包含", "实际", "失败", "回答", "回声", "半天", "切换类操作",
-                 "hermes", "token", "mini", "ok", "ai"):
+                 "hermes", "token", "skill", "agent", "session", "ok", "ai"):
         assert classify_keyword(word) == GENERIC, word
     assert keyword_types(["ECONNRESET", "成功"]) == {"ECONNRESET": SPECIFIC, "成功": GENERIC}
 

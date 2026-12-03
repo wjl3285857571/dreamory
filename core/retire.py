@@ -8,12 +8,12 @@
 - ``analyze``                          每晚 prep 的入口：算出 ``retired_hits`` 与
                                        ``retire_candidates``，并推进 ``zero_streak``
 
-搬移（批次 2）：``parse_retired`` / ``upsert_retired`` / ``mark_restored`` /
+搬移（批次 2）：``parse_retired`` / ``upsert_retired`` / ``remove_retired`` /
 ``render_retired`` / ``write_retired_text`` —— 关卡层的 retire / restore 只借用这些
 纯文本操作，落盘时机由 ``core.dream`` 决定（整份体检过关后才写）。
 
-**红线**：``extract_keywords`` / ``upsert_retired`` / ``mark_restored`` 只搬运、不改条目
-正文一个字；``RETIRED.md`` 的条目只加「恢复」标记，永不删除。
+**红线**：``extract_keywords`` / ``upsert_retired`` / ``remove_retired`` 只搬运、不改条目
+正文一个字；条目搬回综合稿后直接从 ``RETIRED.md`` 移除，不再留底稿。
 
 状态文件结构（任务书 3.4）::
 
@@ -91,7 +91,7 @@ _EDGE_JUNK: frozenset[str] = frozenset(
 )
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
-# 英文专有词：≥3 字符（opendesign / magpie / Antigravity）
+# 英文专有词：≥3 字符（fastapi / redis / postgres）
 _LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]{2,}")
 # 引号短语（「」与 “”）
 _QUOTE_RE = re.compile(r"「([^」\n]{1,40})」|“([^”\n]{1,40})”")
@@ -111,9 +111,9 @@ for _word in _STOPWORDS_SORTED:
 #
 # - 中文侧：抽象动词/形容词/泛化名词（「成功」「实际」「包含」…）。这类词每晚都会出现，
 #   命中了也不说明这条记忆还被需要。
-# - 拉丁侧：本域无处不在的宿主与工具名（hermes / token / mini / skill …）。它们同样是
-#   「每天都会出现」的词，区分度为零；真正的专有词（ECONNRESET、SOUL.md、workbuddy-ai、
-#   opendesign）不在表里，仍按 specific 算。
+# - 拉丁侧：本域无处不在的宿主与通用术语（hermes / dreamory / token / skill …）。
+#   它们同样是「每天都会出现」的词，区分度为零；真正的专有词（ECONNRESET、SOUL.md、
+#   fastapi、postgres）不在表里，仍按 specific 算。
 #
 # 表外一律当具体词（含「夸克」「闲鱼」「杜比视界」这类非通用中文名词）。判断标准是
 # 「这个词能否说明具体在讲哪件事」，拿不准时偏 specific：宁可多 retire 一次人工复核，
@@ -131,9 +131,8 @@ GENERIC_TERMS: frozenset[str] = frozenset({
     # 虚化修饰
     "一定", "每次", "每天", "长期", "短期", "具体", "明确", "重要", "简单", "复杂",
     "可能", "直接", "自动", "手动", "仍然成立", "旧版保留",
-    # 本域通用拉丁名（宿主 / 常用工具，每晚都出现）
-    "hermes", "dreamory", "token", "skill", "mini", "pad", "telegram", "macbook",
-    "ego", "lite", "cme", "agent", "session", "memory",
+    # 本域通用拉丁名（宿主 / 通用术语，每晚都出现）
+    "hermes", "dreamory", "token", "skill", "agent", "session", "memory",
 })
 
 
@@ -143,7 +142,7 @@ def classify_keyword(word: str) -> str:
     规则（批次 4）：
 
     - 在 :data:`GENERIC_TERMS` 里的 → generic（表优先，避免「成功」因出自引号就算专有词）
-    - 含拉丁字母 ≥3 字符、或带 ``.`` / ``_`` / ``-`` 的标识符（``SOUL.md``、``workbuddy-ai``、
+    - 含拉丁字母 ≥3 字符、或带 ``.`` / ``_`` / ``-`` 的标识符（``SOUL.md``、``my-service``、
       ``ECONNRESET``）→ specific；过短的（``ok``、``ai``）无区分度 → generic
     - 纯中文：表外的按非通用名词算 → specific
     """
@@ -385,7 +384,7 @@ _RETIRED_SECTION_TITLE = "退休条目"
 RETIRED_PREAMBLE = (
     "# RETIRED · 退休条目库\n\n"
     "> 不进每轮注入。条目原样搬入，正文一字不改。\n"
-    "> 搬回综合稿时保留条目并追加一行「恢复」标记，不删除。\n\n"
+    "> 搬回综合稿时从本文件移除该条目，不再保留底稿。\n\n"
     "## 退休条目\n"
 )
 
@@ -477,9 +476,9 @@ def load_retired_text(home: Path | str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# RETIRED.md 写入（批次 2 关卡层：搬入 / 标记恢复）
+# RETIRED.md 写入（批次 2 关卡层：搬入 / 恢复移除）
 #
-# 红线：正文一字不改；条目只加标记不删除；同名再次退休更新元信息，不新增重复条目。
+# 红线：正文一字不改；搬回综合稿后从 RETIRED.md 移除；同名再次退休更新元信息，不新增重复条目。
 # ---------------------------------------------------------------------------
 
 def _retired_prefix(text: str) -> str:
@@ -541,16 +540,14 @@ def upsert_retired(text: str, entry: dict[str, Any]) -> str:
     return render_retired(entries, preamble)
 
 
-def mark_restored(text: str, name: str, note: str) -> str:
-    """在 RETIRED.md 里给条目追加「恢复」标记（不删除条目、不动正文）。"""
+def remove_retired(text: str, name: str) -> str:
+    """把已恢复回综合稿的条目从 RETIRED.md 移除（不动其余条目）。"""
     entries = parse_retired(text)
     preamble = _retired_prefix(text)
-    for existing in entries:
-        if existing["name"] == name:
-            existing["restored"] = True
-            existing["restored_on"] = note
-            return render_retired(entries, preamble)
-    return text
+    kept = [existing for existing in entries if existing["name"] != name]
+    if len(kept) == len(entries):
+        return text
+    return render_retired(kept, preamble)
 
 
 def write_retired_text(home: Path | str, text: str) -> bool:

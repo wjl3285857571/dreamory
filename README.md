@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-299%20passed-brightgreen.svg" alt="Tests: 299 passed" />
-    <img src="https://img.shields.io/badge/version-0.2.0-orange.svg" alt="Version: 0.2.0" />
+    <img src="https://img.shields.io/badge/tests-368%20passed-brightgreen.svg" alt="Tests: 368 passed" />
+    <img src="https://img.shields.io/badge/version-0.2.1-orange.svg" alt="Version: 0.2.1" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -68,13 +68,18 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 - **退休**（`retire`）：备料时统计每条综合稿条目的连续零命中晚数，连续满 25 晚进入
   「退休候选」；梦写 `retire` 变更单，关卡把该条目原样搬进 `RETIRED.md`，再从综合稿删掉
   该段与索引行。
-- **复活**（`restore`）：每晚备料还用当天素材给退休条目做关键词命中判定（命中 ≥2 个词或
-  跨 ≥2 个会话才算实义命中），命中的进入「退休库命中」；梦写 `restore` 变更单，条目原样
-  搬回综合稿原节末尾，`RETIRED.md` 里只追加一行「恢复」标记，条目不删。
+- **复活**（`restore`）：每晚备料还用当天素材给退休条目做关键词命中判定（具体词命中 ≥1 且
+  总命中 ≥2 或跨 ≥2 个会话才算实义命中），命中的进入「退休库命中」；梦写 `restore` 变更单，
+  条目原样搬回综合稿原节末尾，并从 `RETIRED.md` 移除。
 
 同一晚既复活又退休是合法的，顺序固定：**先复活、再退休**。搬移全程不改条目正文一个字；
 退休不是删除——条目仍在 `RETIRED.md` 里可查、可搬回，冷库与旁路状态
 （`dreams/retire_state.json`）都属运行期数据，不进 wheel / sdist。
+
+> **韧性与模型适配**：夜间做梦不硬编码任何具体模型或供应商，默认继承宿主当前默认模型与宿主级
+> Fallback 降级链（随宿主配置更新自动适配）；若某晚因模型额度或故障未完成做梦，醒时递送与
+> 下一晚备料包会自动提示近 7 天漏梦日期，可按日期补跑，不会静默丢失。多机场景可在
+> `dreaming/config.json` 中通过 `machines` 自定义机器名（默认 `["beta", "alpha"]`）。
 
 ## 三档怎么选
 

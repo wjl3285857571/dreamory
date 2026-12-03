@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-299%20passed-brightgreen.svg" alt="Tests: 299 passed" />
-    <img src="https://img.shields.io/badge/version-0.2.0-orange.svg" alt="Version: 0.2.0" />
+    <img src="https://img.shields.io/badge/tests-368%20passed-brightgreen.svg" alt="Tests: 368 passed" />
+    <img src="https://img.shields.io/badge/version-0.2.1-orange.svg" alt="Version: 0.2.1" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -57,6 +57,18 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 - **Dream layer**: a night runs in three stages, with deterministic code guarding both ends. Prep: `dream_prep` merges and dedupes the day's raw turns, computes memory strength, reconciles, and emits a material pack with a coverage manifest, grading tonight's depth (`full` / `light` / `maintenance`) by volume. Writing: the dream writes the diary, ledger and synthesis inside a staging area, whitelist paths only. Commit: `dream_commit` validates the whitelist, size caps, structure and the ledger state machine; the old synthesis is archived before the new one lands, and a failing dream is rejected whole. The dream holds nomination rights only — demotions, deletions and pins all pass the gate and the user's authority.
 
 This pipeline surfaces as the five core operations below; signatures, arguments, and return schemas live in [`docs/CORE_API.md`](docs/CORE_API.md).
+
+## Hot/Cold Tiering: Retire & Restore
+
+`SYNTHESIS.md` has a 48 KB hard cap, while entries only accumulate over time. Hot/cold tiering adds a cold archive for long-unused entries:
+
+- `dreams/RETIRED.md` — retired entry archive, **excluded from per-turn injection** and delivery. Entries are moved verbatim without changing a single word (original section, retire date, keywords, and last hit are stored in metadata).
+- **Retire** (`retire`): nightly prep tracks consecutive zero-hit nights per synthesis entry; after 25 consecutive zero-hit nights (for entries with at least one specific keyword), it becomes a retire candidate. When the dream emits a `retire` change order, the gate moves the entry verbatim into `RETIRED.md` and removes it from `SYNTHESIS.md`.
+- **Restore** (`restore`): nightly prep scores retired entries against the day's material (requiring ≥1 specific keyword hit plus ≥2 total hits or ≥2 sessions). When the dream emits a `restore` change order, the entry is moved back verbatim to its original section and removed from `RETIRED.md`.
+
+Both operations can happen in the same night in a fixed order: **restore first, retire second**. Both `RETIRED.md` and `retire_state.json` are runtime data and are excluded from wheel/sdist packages.
+
+> **Resilience & Model Auto-Adaptation**: nightly dreaming never hardcodes a specific model or provider — it inherits the host's default model and fallback chain automatically as host models evolve. If a night fails (e.g. quota exhaustion), `dreamory` surfaces missed dates from the last 7 days in awake delivery and the next prep pack so nothing is silently lost. For multi-machine setups, customize machine names via `machines` in `dreaming/config.json` (defaults to `["beta", "alpha"]`).
 
 ## Which Tier?
 

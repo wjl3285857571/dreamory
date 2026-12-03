@@ -109,7 +109,7 @@ cp <dreams>/SYNTHESIS.md <dreams>/archive/SYNTHESIS-<旧版头部日期>.md
 
 1. **搬移不改一个字**——正文、标题、出处逐字保留，不许改写、润色、补日期、改分节。
 2. **`RETIRED.md` 不进每轮注入**——冷库不参与递送；也不许手改 `RETIRED.md`，搬移由
-   `dream_commit` 完成（搬回只给条目加「恢复」标记，不删条目）。
+   `dream_commit` 完成（搬回综合稿后自动从 `RETIRED.md` 移除该条目）。
 
 变更单写法：
 

@@ -175,7 +175,7 @@ class SynthesisDelivery:
         strategy = coerce_strategy(config.get("prefetch_strategy"))
 
         if strategy == STRATEGY_EVERY_TURN:
-            text = truncate_for_prefetch(raw, limit)
+            text = truncate_for_prefetch(raw, limit) + self._missed_dream_notice()
             self._log(f"send session={session_id!r} strategy=every_turn chars={len(text)} (no state written)")
             return text, fingerprint, None
 
@@ -186,7 +186,7 @@ class SynthesisDelivery:
         if isinstance(record, dict) and record.get("date") == date and record.get("hash") == digest:
             self._log(f"skip session={session_id!r} strategy=on_change date={date} hash={digest} (unchanged)")
             return "", fingerprint, None
-        text = truncate_for_prefetch(raw, limit)
+        text = truncate_for_prefetch(raw, limit) + self._missed_dream_notice()
         pending_record = {
             "date": date,
             "hash": digest,
@@ -194,6 +194,20 @@ class SynthesisDelivery:
             "reason": "first" if record is None else "date-or-hash-changed",
         }
         return text, fingerprint, pending_record
+
+    def _missed_dream_notice(self) -> str:
+        """若近 7 天有 raw 对话但尚未产出日记，附一行轻量提示；异常静默。"""
+        try:
+            from .dream import missed_dream_dates
+            missed = missed_dream_dates(self._dreaming_dir.parent)
+        except Exception:
+            return ""
+        if not missed:
+            return ""
+        return (
+            f"\n\n> [dreamory 提示] 以下日期有对话原文但尚未完成做梦：{', '.join(missed)}"
+            "（可按需用 dream_prep / dream_commit 补跑）"
+        )
 
     def _commit_state(self, session_id: str, pending_record: dict[str, Any], chars: int) -> None:
         reason = pending_record.get("reason", "first")

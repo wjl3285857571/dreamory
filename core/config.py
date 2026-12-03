@@ -16,6 +16,9 @@ from pathlib import Path
 CONFIG_DIRNAME = "dreaming"
 CONFIG_FILENAME = "config.json"
 DEFAULT_LANGUAGE = "zh"
+# 多机协同：收口认的机器名（章节文件名 `<date>-<机名>.md` 与首行标题都用它）。
+# 默认 beta / alpha 是产品默认；用户自己的多机名称（如 laptop / server）写进配置键 `machines`。
+DEFAULT_MACHINES = ["beta", "alpha"]
 DEFAULT_PREFETCH_STRATEGY = "on_change"
 DEFAULT_MAX_PREFETCH_CHARS = 40000
 DEFAULT_JOURNAL_MAX_CHARS = 4000
@@ -49,6 +52,7 @@ def default_config(home: Path | None = None) -> dict:
     return {
         "workspace": str((home or hermes_home()) / "dreams"),
         "language": DEFAULT_LANGUAGE,
+        "machines": list(DEFAULT_MACHINES),
         "prefetch_strategy": DEFAULT_PREFETCH_STRATEGY,
         "max_prefetch_chars": DEFAULT_MAX_PREFETCH_CHARS,
         "journal_max_chars": DEFAULT_JOURNAL_MAX_CHARS,
@@ -93,3 +97,38 @@ def load_config(home: Path | None = None) -> tuple[dict, str]:
     if not isinstance(raw, dict):
         return {}, f"invalid config {path}: expected a JSON object, got {type(raw).__name__}"
     return {**default_config(home), **raw}, ""
+
+
+def machine_names(home: Path | None = None) -> tuple[tuple[str, ...], str]:
+    """收口认的机器名：``(机名元组, 提示)``。
+
+    读配置键 ``machines``（非空字符串列表，逐个 strip 后小写归一、保序去重）。
+    键缺失 / 值非法 / 配置不可读 → 回退 ``DEFAULT_MACHINES``，并在提示里说明；
+    提示非空时由调用方记一次日志。这里只读不写（不像 ``load_config`` 会补写默认配置），
+    因为 ``chapter_path`` 这类纯路径函数也会调它。
+    """
+    fallback = tuple(DEFAULT_MACHINES)
+    path = config_path(home)
+    if not path.exists():
+        return fallback, f"machines 未配置（{path} 不存在），用默认 {fallback}"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return fallback, f"machines 配置不可读（{path}: {exc}），回退默认 {fallback}"
+    if not isinstance(raw, dict):
+        return fallback, f"machines 配置不是 JSON 对象（{path}），回退默认 {fallback}"
+    value = raw.get("machines")
+    if value is None:
+        return fallback, f"machines 未配置，用默认 {fallback}"
+    if not isinstance(value, list) or not value:
+        return fallback, f"machines 须是非空字符串列表，现为 {value!r}，回退默认 {fallback}"
+    names: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            return fallback, f"machines 含非字符串机名 {item!r}，回退默认 {fallback}"
+        name = item.strip().lower()
+        if not name or any(ch.isspace() or ch in "/\\" for ch in name):
+            return fallback, f"machines 含非法机名 {item!r}，回退默认 {fallback}"
+        if name not in names:
+            names.append(name)
+    return tuple(names), ""

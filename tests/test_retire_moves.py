@@ -161,10 +161,9 @@ def test_retire_takes_keywords_and_streak_from_retire_state(home):
 
 
 def test_restore_puts_entry_back_at_section_end_with_index(home):
-    """恢复：正文回到原节末尾、索引补一行、RETIRED.md 只加「恢复」标记且条目仍在。"""
+    """恢复：正文回到原节末尾、索引补一行、RETIRED.md 移除该条目（不留底稿）。"""
     _stage(home, {"date": DATE, "ops": [_retire_op()]})
     assert dream_commit(DATE, home=home)["ok"] is True
-    retired_after_retire = _retired(home)
 
     _stage(home, {"date": DATE2, "ops": [_restore_op()]}, date=DATE2)
     result = dream_commit(DATE2, home=home)
@@ -178,17 +177,14 @@ def test_restore_puts_entry_back_at_section_end_with_index(home):
     assert new.index(f"### {TARGET}") < new.index("## 二、怎么对他")
     assert synthesis_health_errors(new) == []
 
-    # RETIRED.md：条目没被删，正文不动，只多了一行「恢复」
+    # RETIRED.md：条目已移除，不留底稿
     entries = parse_retired(_retired(home))
-    assert len(entries) == 1 and entries[0]["name"] == TARGET
-    assert entries[0]["body"] == TARGET_BODY
-    assert entries[0]["restored"] is True
-    assert f"- 恢复：{DATE2}" in _retired(home)
-    assert len(_retired(home)) > len(retired_after_retire)
+    assert entries == []
+    assert TARGET not in _retired(home)
 
 
 def test_retire_again_after_restore_does_not_duplicate(home):
-    """同名重复退休：RETIRED.md 仍只有一条，恢复标记被清掉（否则删除校验不认）。"""
+    """恢复移除后同名再次退休：RETIRED.md 仍只有一条且正文原样。"""
     _stage(home, {"date": DATE, "ops": [_retire_op()]})
     assert dream_commit(DATE, home=home)["ok"] is True
     _stage(home, {"date": DATE2, "ops": [_restore_op()]}, date=DATE2)
@@ -201,7 +197,7 @@ def test_retire_again_after_restore_does_not_duplicate(home):
 
     entries = parse_retired(_retired(home))
     assert len(entries) == 1, f"同名重复退休不得新增重复条目：{[e['name'] for e in entries]}"
-    assert entries[0]["restored"] is False, "再次退休必须清掉恢复标记"
+    assert entries[0]["restored"] is False
     assert "- 恢复：" not in _retired(home)
     assert entries[0]["retired_on"].startswith(date3)
     assert entries[0]["body"] == TARGET_BODY
@@ -317,9 +313,9 @@ def test_same_night_restore_then_retire_in_one_order(home):
     assert synthesis_health_errors(new) == []
 
     entries = {e["name"]: e for e in parse_retired(_retired(home))}
-    assert entries["搬到冷的条目"]["restored"] is True
+    assert "搬到冷的条目" not in entries, "恢复的条目应已从 RETIRED.md 移除"
     assert entries[TARGET]["restored"] is False
-    assert len(entries) == 2, "恢复不删条目 + 退休新增一条 = 2 条"
+    assert len(entries) == 1, "恢复移走 1 条 + 退休新增 1 条 = 1 条"
 
 
 # ------------------------------------------------------- 整份通道删除校验 -----

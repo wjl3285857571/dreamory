@@ -60,8 +60,8 @@ from . import reconcile
 from .journal import FORMAT_VERSION, Journal, PEER_JOURNAL_FILENAME, display_ts
 from .retire import (RETIRE_STREAK_THRESHOLD, analyze as retire_analyze,
                      drop_retire_state_entry, extract_keywords, load_retired_entries,
-                     load_retired_text, load_retire_state, mark_restored,
-                     parse_retired, upsert_retired, write_retired_text)
+                     load_retired_text, load_retire_state, parse_retired,
+                     remove_retired, upsert_retired, write_retired_text)
 from .strength import (StrengthLedger, demote_threshold, half_life_days,
                        promote_cross_day_threshold, promote_cross_session_threshold,
                        promote_use_count_threshold, promotion_candidates, red_line_patterns)
@@ -135,7 +135,8 @@ _INDEX_ITEM_RE = re.compile(r"^- \*\*(.+?)\*\*\s*—\s*(.*?)\s*$")
 CHAPTER_FILENAME = "chapter.md"
 CHAPTERS_DIRNAME = "chapters"
 CHAPTER_MAX_BYTES = 4096    # 4KB 硬顶，与 diary 同
-MACHINE_NAMES = ("beta", "alpha")
+# 机器名不是常量：读配置键 `machines`（默认 beta / alpha，见 config.DEFAULT_MACHINES），
+# 统一走下面的 machine_names(home)。
 CONSOLIDATED_FILENAME = "consolidated.json"
 MANIFEST_PREFIX = "manifest-"
 CONSOLIDATE_SUFFIX = "-consolidate"
@@ -188,6 +189,25 @@ def _log(home: Path, message: str) -> None:
             fh.write(f"{_now()} [dream] {message}\n")
     except OSError:
         pass
+
+
+# 配置回退提示只在同一进程内记一次（每次 commit / consolidate 都读配置，不必重复刷 dev.log）
+_MACHINE_HINT_SHOWN: set[tuple[str, str]] = set()
+
+
+def machine_names(home: Path) -> tuple[str, ...]:
+    """收口认的机器名元组——读配置键 ``machines``，缺失 / 非法回退 beta、alpha。
+
+    ``config.machine_names`` 返回 ``(机名元组, 提示)``；提示非空说明没用上配置值，
+    在 dev.log 里记一次（同进程同 home 同提示只记一次）。"""
+    home = Path(home)
+    names, hint = config.machine_names(home)
+    if hint:
+        key = (str(home), hint)
+        if key not in _MACHINE_HINT_SHOWN:
+            _MACHINE_HINT_SHOWN.add(key)
+            _log(home, hint)
+    return names
 
 
 # ---------------------------------------------------------------------------
@@ -546,6 +566,57 @@ def _synth_entry_items(text: str) -> list[dict[str, Any]]:
     return items
 
 
+def missed_dream_dates(home: Optional[Path | str] = None, *,
+                       lookback_days: int = 7,
+                       today: Optional[datetime.date] = None) -> list[str]:
+    """返回近 ``lookback_days`` 天内（不含今天）有 raw 对话原文但尚未产出日记的日期列表（升序）。
+
+    只扫最近有修改的 raw JSONL，避免拖慢醒时递送；任何单文件读取/解析异常静默跳过。
+    """
+    base = Path(home) if home else config.hermes_home()
+    days = max(1, int(lookback_days))
+    ref_today = today or datetime.date.today()
+    window = {
+        (ref_today - datetime.timedelta(days=offset)).isoformat()
+        for offset in range(1, days + 1)
+    }
+    raw_dir = base / "dreaming" / "raw"
+    if not raw_dir.is_dir():
+        return []
+    # 只扫描近期修改过的 raw 文件（当 today 显式传入时跳过 mtime 剪枝，便于单测构造历史日期）
+    cutoff_epoch = (
+        datetime.datetime.now().timestamp() - (days + 2) * 86400
+        if today is None else None
+    )
+    active_dates: set[str] = set()
+    try:
+        candidates = sorted(raw_dir.glob("*.jsonl"))
+    except OSError:
+        return []
+    for path in candidates:
+        try:
+            if cutoff_epoch is not None and path.stat().st_mtime < cutoff_epoch:
+                continue
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    d = _local_date(str(obj.get("ts") or ""))
+                    if d in window:
+                        active_dates.add(d)
+        except OSError:
+            continue
+    dreams_dir = base / "dreams"
+    return sorted(d for d in active_dates if not (dreams_dir / f"{d}.md").is_file())
+
+
 def _dream_prep(home: Path, date: str,
                 dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
     dreaming_dir = home / "dreaming"
@@ -596,6 +667,9 @@ def _dream_prep(home: Path, date: str,
     # -- 只读对账素材（宿主记忆 vs 综合稿/当日日记/台账）------------------------
     reconcile_result = _reconcile_material(home, date, cfg, syn_text)
 
+    # -- 漏梦检测（近 7 天有 raw 原文但无对应日记的日期，排除本次正在跑的 date）---
+    missed_dates = [d for d in missed_dream_dates(home) if d != date]
+
     # -- render the input package --------------------------------------------
     input_dir = dreaming_dir / DREAM_INPUT_DIRNAME
     input_dir.mkdir(parents=True, exist_ok=True)
@@ -605,7 +679,8 @@ def _dream_prep(home: Path, date: str,
                                       len(excluded_hit), strength_rows,
                                       nominations, hl, th, promos, puc, pcd, pcs,
                                       level_info, reconcile_result,
-                                      retired_hits, retire_candidates),
+                                      retired_hits, retire_candidates,
+                                      missed_dates),
                        encoding="utf-8")
 
     # -- backfill session_end gaps (phase-4 leftover; idempotent) -------------
@@ -632,6 +707,7 @@ def _dream_prep(home: Path, date: str,
         "promote_cross_session_threshold": pcs,
         "retired_hits": retired_hits,
         "retire_candidates": retire_candidates,
+        "missed_dates": missed_dates,
         "level": level_info["level"],
         "level_reason": level_info["reason"],
         "lean_streak": level_info["lean_streak"],
@@ -725,11 +801,19 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
                   level_info: dict[str, Any],
                   reconcile_result: Optional[dict[str, Any]] = None,
                   retired_hits: Optional[list[dict[str, Any]]] = None,
-                  retire_candidates: Optional[list[dict[str, Any]]] = None) -> str:
+                  retire_candidates: Optional[list[dict[str, Any]]] = None,
+                  missed_dates: Optional[list[str]] = None) -> str:
     lines: list[str] = [
         f"# {date} 备料包（dream input）",
         "",
         f"> 生成：{_now()}｜来源：本 profile 当日 raw 会话汇总（合并、按时间排序、去重）。",
+    ]
+    if missed_dates:
+        lines.append(
+            f"> ⚠ 漏梦待补跑：{', '.join(missed_dates)}"
+            "（近 7 天有对话原文但无对应日记，可按需用 dream_prep(date=...) 补跑）"
+        )
+    lines += [
         ">",
         "> **覆盖清单（与 raw 实物对账；字数 = user + assistant 正文字符合计）**",
         "",
@@ -856,32 +940,33 @@ def _render_promotion_section(promos: list[dict[str, Any]],
 
 def _render_retire_sections(retired_hits: Optional[list[dict[str, Any]]],
                             retire_candidates: Optional[list[dict[str, Any]]]) -> list[str]:
-    """退休库命中 + 退休候选两节（只提名，不搬移；搬移在关卡层）。"""
+    """退休库命中 + 退休候选两节（备料只提名，搬移在 dream_commit 关卡层）。"""
     hits = retired_hits or []
     candidates = retire_candidates or []
     lines: list[str] = [
         "",
         "## 退休库命中",
         "",
-        "> 退休条目（`dreams/RETIRED.md`）在当天素材里的命中情况。实义命中 = 命中词 ≥ 2 **或**",
-        "> 跨会话 ≥ 2；单个通用词只出现在一个会话里不算。",
+        "> 退休条目（`dreams/RETIRED.md`）在当天素材里的命中情况。实义命中 = 具体词命中 ≥ 1",
+        "> 且（总命中 ≥ 2 **或** 跨会话 ≥ 2）；仅有泛词命中不算。",
         "",
-        "| 退休条目 | 命中词 | 命中会话数 | 实义命中 |",
-        "|---|---|---|---|",
+        "| 退休条目 | 命中词 | 具体词 | 命中会话数 | 实义命中 |",
+        "|---|---|---|---|---|",
     ]
     if not hits:
-        lines.append("| （无退休条目） | | | |")
+        lines.append("| （无退休条目） | | | | |")
     else:
         for h in hits:
             words = "、".join(h.get("hits") or []) or "—"
-            lines.append(f"| {h.get('name') or ''} | {words} | {h.get('sessions', 0)} | "
-                         f"{'是' if h.get('hit') else '否'} |")
+            spec = "、".join(h.get("specific_hits") or []) or "—"
+            lines.append(f"| {h.get('name') or ''} | {words} | {spec} | "
+                         f"{h.get('sessions', 0)} | {'是' if h.get('hit') else '否'} |")
     lines += [
         "",
         "## 退休候选",
         "",
         "> 连续零命中满 "
-        f"{RETIRE_STREAK_THRESHOLD} 晚的条目进入候选（本批只提名，不搬移、不改正文）。",
+        f"{RETIRE_STREAK_THRESHOLD} 晚且含具体关键词的条目进入候选（通过 `retire` 原样搬入 RETIRED.md，不改正文）。",
         "",
         "| 条目 | 原节 | 连续零命中(晚) | 关键词 |",
         "|---|---|---|---|",
@@ -1605,8 +1690,7 @@ def _apply_op(lines: list[str], op: dict[str, Any], date: str, idx: int,
         if not body_lines:
             return lines, [f"{tag}：{name!r} 在 RETIRED.md 里没有正文，无法搬回"]
         lines = _insert_entry(lines, name, target, body_lines)
-        ctx["retired_text"] = mark_restored(
-            ctx["retired_text"], name, f"{date}（{str(op.get('reason') or '').replace(chr(10), ' ')}）")
+        ctx["retired_text"] = remove_retired(ctx["retired_text"], name)
         ctx["moved"] = True
         ctx["drop_state"].add(name)
         return lines, []
@@ -1922,7 +2006,8 @@ def commit_chapter(date: Optional[str] = None, machine: Optional[str] = None,
     """Validate the one staged chapter and move it into ``dreams/chapters/``.
 
     只校验章节：staging 内只许有 ``chapter.md``（清单外文件即拒收）、≤4KB、首行是
-    Markdown 标题且含日期与机名（``beta`` / ``alpha``，大小写不敏感）。机名从首行
+    Markdown 标题且含日期与机名（默认 ``beta`` / ``alpha``，配置键 ``machines`` 可改，
+    大小写不敏感）。机名从首行
     取；传了 ``machine`` 则首行必须含它（钉死本机单写者）。**绝不碰 repair 与
     SYNTHESIS**。目标已存在且内容不同 → 拒收不覆盖（版本只增不毁）。"""
     home = Path(home) if home else config.hermes_home()
@@ -1953,6 +2038,7 @@ def _commit_chapter(home: Path, date: str, machine: Optional[str]) -> dict[str, 
         return _commit_fail(home, date, errors)
 
     # -- 硬顶 + 首行标题 --------------------------------------------------------
+    mnames = machine_names(home)
     size = chapter.stat().st_size
     if size > CHAPTER_MAX_BYTES:
         errors.append(f"chapter.md 超硬顶: {size} B > {CHAPTER_MAX_BYTES} B")
@@ -1962,14 +2048,14 @@ def _commit_chapter(home: Path, date: str, machine: Optional[str]) -> dict[str, 
         errors.append(f"chapter.md 首行须是 Markdown 标题（# …），现为 {head!r}")
     if date not in head:
         errors.append(f"chapter.md 首行标题缺日期 {date}：{head!r}")
-    found = [m for m in MACHINE_NAMES if m in head.lower()]
+    found = [m for m in mnames if m in head.lower()]
     if machine is None:
         if len(found) != 1:
-            errors.append(f"chapter.md 首行标题须含且只含一个机名 {MACHINE_NAMES}，现为 {found}：{head!r}")
+            errors.append(f"chapter.md 首行标题须含且只含一个机名 {mnames}，现为 {found}：{head!r}")
         else:
             machine = found[0]
-    elif machine not in MACHINE_NAMES:
-        errors.append(f"未知机名 {machine!r}，只认 {MACHINE_NAMES}")
+    elif machine not in mnames:
+        errors.append(f"未知机名 {machine!r}，只认 {mnames}")
     elif machine not in found:
         errors.append(f"chapter.md 首行标题未含本机名 {machine!r}：{head!r}")
     if errors:
@@ -2030,14 +2116,15 @@ def dream_consolidate(date: Optional[str] = None, home: Optional[Path | str] = N
 
 
 def _dream_consolidate(home: Path, date: str) -> dict[str, Any]:
-    found = {m: chapter_path(home, date, m) for m in MACHINE_NAMES
+    mnames = machine_names(home)
+    found = {m: chapter_path(home, date, m) for m in mnames
              if chapter_path(home, date, m).is_file()}
     if not found:
         return {"ok": False, "date": date,
-                "errors": [f"{date} 两台均无章节（{chapters_dir(home)}）"]}
+                "errors": [f"{date} 各机器均无章节（{chapters_dir(home)}）"]}
     done = load_consolidated(home).get(date, {}).get("machines", [])
-    fold = [m for m in MACHINE_NAMES if m in found and m not in done]
-    missing = [m for m in MACHINE_NAMES if m not in found]
+    fold = [m for m in mnames if m in found and m not in done]
+    missing = [m for m in mnames if m not in found]
     if not fold:
         return {"ok": False, "date": date,
                 "errors": [f"{date} 现有章节均已收口（{sorted(found)}），无可折入"]}
@@ -2059,11 +2146,31 @@ def _dream_consolidate(home: Path, date: str) -> dict[str, Any]:
     pcs = promote_cross_session_threshold(cfg)
     promos = promotion_candidates(home, puc, pcd, pcs)
 
+    # -- 退休判定层（只读判定 + 旁路 retire_state.json；不搬移任何条目）---------
+    syn_path = home / "dreams" / "SYNTHESIS.md"
+    syn_text = syn_path.read_text(encoding="utf-8", errors="replace") if syn_path.is_file() else ""
+    consolidate_turns: list[dict[str, Any]] = [
+        {"sid": f"chapter:{m}", "user": found[m].read_text(encoding="utf-8", errors="replace"),
+         "assistant": ""}
+        for m in fold
+    ]
+    if journal_sections[1][1]:
+        consolidate_turns.append({
+            "sid": "peer_journal",
+            "user": "\n".join(journal_sections[1][1]),
+            "assistant": "",
+        })
+    retire_info = retire_analyze(home, date, _synth_entry_items(syn_text), consolidate_turns)
+    retired_hits = retire_info["retired_hits"]
+    retire_candidates = retire_info["retire_candidates"]
+    if not retire_info.get("state_saved", True):
+        _log(home, f"retire_state.json 写入失败（consolidate 照常继续）date={date}")
+
     out_path = consolidate_input_path(home, date)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
         _render_consolidate_input(home, date, found, fold, missing, journal_sections,
-                                  promos, puc, pcd, pcs),
+                                  promos, puc, pcd, pcs, retired_hits, retire_candidates),
         encoding="utf-8")
 
     manifest = {
@@ -2073,7 +2180,7 @@ def _dream_consolidate(home: Path, date: str) -> dict[str, Any]:
                   "bytes": found[m].stat().st_size,
                   "sha256": hashlib.sha256(found[m].read_bytes()).hexdigest()} for m in fold],
         "missing": missing,
-        "already_consolidated": [m for m in MACHINE_NAMES if m in found and m not in fold],
+        "already_consolidated": [m for m in mnames if m in found and m not in fold],
     }
     mpath = manifest_path(home, date)
     mpath.parent.mkdir(parents=True, exist_ok=True)
@@ -2084,14 +2191,18 @@ def _dream_consolidate(home: Path, date: str) -> dict[str, Any]:
             "promotion_candidates": promos,
             "promote_use_count_threshold": puc,
             "promote_cross_day_threshold": pcd,
-            "promote_cross_session_threshold": pcs}
+            "promote_cross_session_threshold": pcs,
+            "retired_hits": retired_hits,
+            "retire_candidates": retire_candidates}
 
 
 def _render_consolidate_input(home: Path, date: str, found: dict[str, Path], fold: list[str],
                               missing: list[str],
                               journal_sections: list[tuple[str, list[str]]],
                               promos: list[dict[str, Any]],
-                              puc: int, pcd: int, pcs: int) -> str:
+                              puc: int, pcd: int, pcs: int,
+                              retired_hits: Optional[list[dict[str, Any]]] = None,
+                              retire_candidates: Optional[list[dict[str, Any]]] = None) -> str:
     def names(items: list[str]) -> str:
         return "、".join(items) if items else "无"
 
@@ -2105,7 +2216,7 @@ def _render_consolidate_input(home: Path, date: str, found: dict[str, Path], fol
         f"- 本次折入：{names(fold)}",
         (f"- **缺章**：{names(missing)}（用现有的收口；缺的那台到了以后补收口只折它）" if missing
          else "- 缺章：无（两台齐）"),
-        f"- 已收口、本次不再折入：{names([m for m in MACHINE_NAMES if m in found and m not in fold])}",
+        f"- 已收口、本次不再折入：{names([m for m in machine_names(home) if m in found and m not in fold])}",
         "",
         "## 路径表（收口会话按这里定位与写产出）",
         "",
@@ -2128,6 +2239,7 @@ def _render_consolidate_input(home: Path, date: str, found: dict[str, Path], fol
         lines += entries or ["（无）"]
         lines.append("")
     lines += _render_promotion_section(promos, puc, pcd, pcs)
+    lines += _render_retire_sections(retired_hits, retire_candidates)
     return "\n".join(lines)
 
 
@@ -2141,7 +2253,7 @@ def _mark_consolidated(home: Path, date: str) -> list[str]:
     manifest = _load_json(mpath, {}, home)
     folds = manifest.get("fold") if isinstance(manifest, dict) else None
     machines = [str(x.get("machine")) for x in (folds or []) if isinstance(x, dict)]
-    machines = [m for m in machines if m in MACHINE_NAMES]
+    machines = [m for m in machines if m in machine_names(home)]
     if not machines:
         return []
     consolidated = load_consolidated(home)
