@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-368%20passed-brightgreen.svg" alt="Tests: 368 passed" />
-    <img src="https://img.shields.io/badge/version-0.2.1-orange.svg" alt="Version: 0.2.1" />
+    <img src="https://img.shields.io/badge/tests-371%20passed-brightgreen.svg" alt="Tests: 371 passed" />
+    <img src="https://img.shields.io/badge/version-0.2.2-orange.svg" alt="Version: 0.2.2" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -77,7 +77,7 @@ One host-agnostic `core/` engine, three adapter tiers:
 | Tier | Best for | Cost |
 | --- | --- | --- |
 | **Native API tier** (example: `adapters/native/`) | Hosts that provide a native memory-provider API (e.g. Hermes) and want per-turn delivery + automatic capture | The host must provide such an API |
-| hooks `adapters/hooks/` (Claude Code first) | Hosts with lifecycle hooks | Session-start delivery only; capture depends on hooks firing (an agent-side protocol recovers most of the gap) |
+| **hooks tier** `adapters/hooks/` (Claude Code one-click + [self-adapt for any hook-capable host](docs/HOOK_SELF_ADAPT.md)) | Hosts with lifecycle hooks (Claude Code, Antigravity, etc.) | Pair with MCP tier for full record / search / dream tools |
 | MCP `adapters/mcp/` | Any MCP client, zero host changes | Pull-based: no automatic capture, no guaranteed delivery (an agent-side protocol recovers most of the gap) |
 
 <details>

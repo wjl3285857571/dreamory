@@ -178,6 +178,55 @@ def stop(hook_input: dict[str, Any], home: Path | str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 宿主无关原语（供任意支持 Hook 的 Agent 自行桥接调用）
+# ---------------------------------------------------------------------------
+def deliver(session_id: str, home: Path | str) -> str:
+    """宿主无关递送原语：返回当前会话应注入的记忆文本（无更新则返回空串）。"""
+    return session_start({"session_id": str(session_id or "")}, home)
+
+
+def _parse_standard_turns(payload: Any) -> list[tuple[str, str]]:
+    """解析宿主无关的标准轮次 JSON：支持 {turns:[...]}、{user,assistant} 或 [...] 列表。"""
+    items: list[Any]
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        if isinstance(payload.get("turns"), list):
+            items = payload["turns"]
+        elif "user" in payload or "assistant" in payload:
+            items = [payload]
+        else:
+            items = []
+    else:
+        return []
+    out: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        user = str(item.get("user") or "").strip()
+        assistant = str(item.get("assistant") or "").strip()
+        if user and assistant:
+            out.append((user, assistant))
+    return out
+
+
+def capture(session_id: str, turns: list[tuple[str, str]], home: Path | str,
+            *, record_end: bool = False) -> int:
+    """宿主无关捕获原语：按已落盘轮数偏移增量写入 raw（去重），返回新写入轮数。"""
+    home = Path(home)
+    sid = str(session_id or "")
+    st = storage.RawStorage(home)
+    already = _captured_turns(home, sid)
+    new_turns = turns[already:]
+    for user, assistant in new_turns:
+        st.record_turn(sid, user, assistant)
+    if record_end:
+        end_turns = st.record_session_end(sid)
+        journal.Journal(home).record_session_end(sid, end_turns)
+    return len(new_turns)
+
+
+# ---------------------------------------------------------------------------
 # 分发与 CLI
 # ---------------------------------------------------------------------------
 def run_hook(hook_input: dict[str, Any], home: Path | str) -> Optional[str]:
@@ -194,20 +243,76 @@ def run_hook(hook_input: dict[str, Any], home: Path | str) -> Optional[str]:
     return None
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def _main_deliver(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="dreaming-hook",
-        description="dreaming Claude Code 钩子（SessionStart 开场递送 / Stop 结束捕获）",
+        prog="dreamory-hooks deliver",
+        description="宿主无关递送原语：输出当前会话应注入的记忆文本",
+    )
+    parser.add_argument("--home", help="dreamory 数据根目录")
+    parser.add_argument("--session-id", default="", help="会话标识（用于 on_change 与日志水位）")
+    parser.add_argument("--json", action="store_true", dest="as_json",
+                        help='以 JSON 输出 {"text": "..."}')
+    args = parser.parse_args(argv)
+    home = resolve_home(args.home)
+    text = deliver(args.session_id, home)
+    if args.as_json:
+        sys.stdout.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
+    elif text:
+        sys.stdout.write(text)
+        if not text.endswith("\n"):
+            sys.stdout.write("\n")
+    return 0
+
+
+def _main_capture(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="dreamory-hooks capture",
+        description="宿主无关捕获原语：从 stdin 读标准 JSON 轮次并去重落盘",
+    )
+    parser.add_argument("--home", help="dreamory 数据根目录")
+    parser.add_argument("--session-id", default="", help="会话标识（缺省从 stdin JSON 的 session_id 取）")
+    parser.add_argument("--session-end", action="store_true",
+                        help="同时记录一条幂等 session_end 标记")
+    parser.add_argument("--json", action="store_true", dest="as_json",
+                        help='以 JSON 输出 {"captured": N}')
+    args = parser.parse_args(argv)
+    home = resolve_home(args.home)
+
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    sid = args.session_id or (
+        str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
+    )
+    turns = _parse_standard_turns(payload)
+    written = capture(sid, turns, home, record_end=args.session_end)
+    if args.as_json:
+        sys.stdout.write(json.dumps({"captured": written}, ensure_ascii=False) + "\n")
+    return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "deliver":
+        return _main_deliver(args_list[1:])
+    if args_list and args_list[0] == "capture":
+        return _main_capture(args_list[1:])
+
+    parser = argparse.ArgumentParser(
+        prog="dreamory-hooks",
+        description="dreamory 钩子（默认兼容 Claude Code SessionStart/Stop；另提供 deliver / capture 宿主无关原语）",
     )
     parser.add_argument(
         "--home",
-        help="dreaming 数据根目录（缺省 DREAMING_HOME / HERMES_HOME / ~/.hermes）",
+        help="dreamory 数据根目录（缺省 DREAMING_HOME / HERMES_HOME / ~/.hermes）",
     )
     parser.add_argument(
         "--event",
         help="覆盖事件名（缺省从 stdin 的 hook_event_name 读）",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_list)
     home = resolve_home(args.home)
 
     raw = sys.stdin.read()

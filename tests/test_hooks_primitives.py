@@ -1,0 +1,112 @@
+"""宿主无关 Hook 原语（dreamory-hooks deliver / capture）与自适配指南契约测试。"""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from adapters.hooks import hooks as hk  # noqa: E402
+from core import storage  # noqa: E402
+
+
+def _run_cli(argv: list[str], stdin_text: str = "") -> tuple[int, str]:
+    old_stdin, old_stdout = sys.stdin, sys.stdout
+    buf = io.StringIO()
+    sys.stdin = io.StringIO(stdin_text)
+    sys.stdout = buf
+    try:
+        rc = hk.main(argv)
+    finally:
+        sys.stdin, sys.stdout = old_stdin, old_stdout
+    return rc, buf.getvalue()
+
+
+def test_deliver_empty_and_with_synthesis_json_and_plain(tmp_path):
+    home = tmp_path / "home"
+    # 空态安全：不报错、空文本
+    rc, out = _run_cli(["deliver", "--home", str(home), "--session-id", "s1", "--json"])
+    assert rc == 0
+    assert json.loads(out) == {"text": ""}
+
+    # 写入 SYNTHESIS.md → 首次递送有内容，同会话第二次 on_change 返回空
+    dreams = home / "dreams"
+    dreams.mkdir(parents=True, exist_ok=True)
+    syn = "# SYNTHESIS\n\n## 索引\n- **条一** — 一、节\n\n## 一、节\n\n### 条一\n正文。\n"
+    (dreams / "SYNTHESIS.md").write_text(syn, encoding="utf-8")
+
+    rc1, out1 = _run_cli(["deliver", "--home", str(home), "--session-id", "s1"])
+    assert rc1 == 0
+    assert "正文。" in out1
+
+    rc2, out2 = _run_cli(["deliver", "--home", str(home), "--session-id", "s1", "--json"])
+    assert rc2 == 0
+    assert json.loads(out2) == {"text": ""}
+
+
+def test_capture_deduplicates_and_accepts_three_shapes(tmp_path):
+    home = tmp_path / "home"
+    payload = {
+        "session_id": "s-cap",
+        "turns": [
+            {"user": "第一问", "assistant": "第一答"},
+            {"user": "第二问", "assistant": "第二答"},
+        ],
+    }
+    rc1, out1 = _run_cli(
+        ["capture", "--home", str(home), "--json"],
+        json.dumps(payload, ensure_ascii=False),
+    )
+    assert rc1 == 0
+    assert json.loads(out1) == {"captured": 2}
+
+    # 重复提交相同轮次 → 去重，新增 0 轮
+    rc2, out2 = _run_cli(
+        ["capture", "--home", str(home), "--json"],
+        json.dumps(payload, ensure_ascii=False),
+    )
+    assert rc2 == 0
+    assert json.loads(out2) == {"captured": 0}
+
+    # 追加第 3 轮 + --session-end → 只写第 3 轮
+    payload["turns"].append({"user": "第三问", "assistant": "第三答"})
+    rc3, out3 = _run_cli(
+        ["capture", "--home", str(home), "--session-end", "--json"],
+        json.dumps(payload, ensure_ascii=False),
+    )
+    assert rc3 == 0
+    assert json.loads(out3) == {"captured": 1}
+
+    raw_file = home / "dreaming" / "raw" / (storage.safe_stem("s-cap") + storage.FILENAME_SUFFIX)
+    rows = [json.loads(ln) for ln in raw_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    turns = [r for r in rows if r.get("type") == "turn"]
+    ends = [r for r in rows if r.get("type") == "session_end"]
+    assert len(turns) == 3
+    assert len(ends) == 1
+
+    # 单轮对象 & 损坏 JSON 容错
+    rc4, out4 = _run_cli(
+        ["capture", "--home", str(home), "--session-id", "s-single", "--json"],
+        json.dumps({"user": "u1", "assistant": "a1"}),
+    )
+    assert rc4 == 0 and json.loads(out4) == {"captured": 1}
+
+    rc5, out5 = _run_cli(
+        ["capture", "--home", str(home), "--session-id", "s-bad", "--json"],
+        "{broken-json",
+    )
+    assert rc5 == 0 and json.loads(out5) == {"captured": 0}
+
+
+def test_self_adapt_guide_exists_and_sanitized():
+    guide = REPO_ROOT / "docs" / "HOOK_SELF_ADAPT.md"
+    assert guide.is_file(), "docs/HOOK_SELF_ADAPT.md 缺失"
+    text = guide.read_text(encoding="utf-8")
+    assert "dreamory-hooks deliver" in text
+    assert "dreamory-hooks capture" in text
+    assert "/Users/" not in text and "/home/" not in text

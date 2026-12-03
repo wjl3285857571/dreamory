@@ -3,6 +3,18 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.2] - 2026-12-04
+
+### 新增
+
+- **Agent Hook 自适配能力（宿主无关原语 + 指南）**：
+  - `dreamory-hooks` 新增两个宿主无关的标准 CLI 子命令：`deliver`（输出当前会话应注入的记忆
+    文本，支持 `--json`）与 `capture`（从 stdin 读取标准 JSON 轮次并去重落盘，支持
+    `--session-end` / `--json`）；原有 Claude Code 默认行为 100% 向后兼容。
+  - 新增 [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)《Agent Hook 自适配指南》，
+    提供给任意支持生命周期 Hook 的 Agent 自行查阅宿主规范、编写薄桥接脚本、幂等合并配置
+    与跑通三项自检的标准协议及快捷指令。
+
 ## [0.2.1] - 2026-12-04
 
 ### 新增

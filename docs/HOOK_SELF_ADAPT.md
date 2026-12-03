@@ -1,0 +1,96 @@
+# Agent Hook 自适配指南（宿主无关）
+
+不同 Agent 的生命周期 Hook 协议目前没有行业统一标准（配置文件路径、stdin 字段名、stdout 包装格式、transcript 格式各不相同）。
+
+`dreamory` 不去穷举适配每一个新出现的宿主，而是提供**两个宿主无关的标准 CLI 原语**：
+
+- `dreamory-hooks deliver` —— 计算并返回当前会话应注入的记忆文本
+- `dreamory-hooks capture` —— 接收标准 JSON 轮次并去重落盘到 `raw/`
+
+任何支持生命周期 Hook 的 Agent，只要读完本指南，都可以**自行查阅自身宿主的 Hook 规范，写出一个几十行的薄桥接脚本并完成自检**，零等待获得与原生宿主接近的自动递送与自动原文捕获体验（再搭配 MCP 档 `dreamory-mcp` 获得记事 / 检索 / 做梦工具，即为满血形态）。
+
+---
+
+## 一、给用户的快捷指令（直接发给你的 Agent）
+
+安装 `dreamory` 后，直接把下面这段话发给你正在使用的 Agent（替换 `<YOUR_DREAMING_HOME>` 为独立数据目录，如 `~/.my-agent/dreamory`）：
+
+> 请先阅读 `docs/HOOK_SELF_ADAPT.md`，然后按指南把你自身的生命周期 Hook 桥接到 `dreamory-hooks deliver` 和 `dreamory-hooks capture`（数据目录用 `<YOUR_DREAMING_HOME>`），同时把 `dreamory-mcp --home <YOUR_DREAMING_HOME>` 配进你的 MCP 配置。修改已有配置前先备份、只追加不覆盖原有钩子，完成后跑完指南里的三项自检并汇报结果。
+
+---
+
+## 二、两个宿主无关 CLI 原语契约
+
+### 1. 递送原语：`dreamory-hooks deliver`
+
+```bash
+dreamory-hooks deliver --home <YOUR_DREAMING_HOME> --session-id <SESSION_ID> [--json]
+```
+
+- **行为**：按 `on_change` 策略检查 `SYNTHESIS.md`（有更新或本会话首次出现才发），并附带该会话未读的 `journal.jsonl` 增量及近 7 天漏梦提示（若有）。
+- **输出**：
+  - 默认：直接向 stdout 输出纯文本；若无新内容则输出空（0 字节）。
+  - 加 `--json`：向 stdout 输出 `{"text": "..."}`（无新内容时为 `{"text": ""}`），方便桥接脚本按宿主 JSON 协议再包装。
+- **退出码**：恒为 `0`，绝不阻塞对话。
+
+### 2. 捕获原语：`dreamory-hooks capture`
+
+```bash
+dreamory-hooks capture --home <YOUR_DREAMING_HOME> --session-id <SESSION_ID> [--session-end] [--json]
+```
+
+- **stdin 输入**：标准 UTF-8 JSON，支持三种常见形状（任意一种均可）：
+  ```json
+  {"session_id": "s1", "turns": [{"user": "你好", "assistant": "你好！"}]}
+  ```
+  或单轮对象 `{"user": "...", "assistant": "..."}`，或纯数组 `[{"user": "...", "assistant": "..."}]`。
+  命令行未传 `--session-id` 时会自动从顶层 `session_id` 字段读取。
+- **去重语义**：按该会话在 `dreaming/raw/<sid>.jsonl` 中已落盘的 `turn` 条数做偏移，**只写入新增轮次**；同一会话反复触发不会重复写入。
+- **可选参数**：
+  - `--session-end`：额外写一条幂等机械 `session_end` 标记。
+  - `--json`：输出 `{"captured": N}`（本次实际新写入的轮数）。
+
+---
+
+## 三、给 Agent 自己执行的 4 步自适配协议
+
+### 第 1 步：确认宿主自身的 Hook 规范
+先查阅你所在宿主的官方 Hook 文档，确认四件事：
+1. **事件名**：
+   - 递送挂在哪个事件？（优先选“每轮调模型前”，如 `PreInvocation`；若无则退回“会话开场”，如 `SessionStart`）
+   - 捕获挂在哪个事件？（通常为“本轮结束 / 会话结束”，如 `Stop`）
+2. **输入（stdin）**：宿主传给脚本的 JSON 里，会话 ID 和 transcript 文件路径叫什么字段？
+3. **输出（stdout）**：宿主如何接收要注入上下文的文本？（纯文本 stdout，还是特定 JSON 如 `{"injectSteps": [...]}`？）
+4. **配置文件路径与结构**：钩子注册在哪个 JSON/YAML 文件里，支持什么超时与合并语义？
+
+### 第 2 步：编写极薄的桥接脚本
+在 `<YOUR_DREAMING_HOME>/host_hook.py`（或 `.sh`）里只做两件事：
+- **递送事件**：提取 `session_id` → 调 `dreamory-hooks deliver --home <YOUR_DREAMING_HOME> --session-id <SID> --json` → 若 `text` 非空，按宿主协议包装后打印到 stdout；否则打印宿主认可的空响应。
+- **捕获事件**：提取 `session_id` 与 transcript 路径 → 按宿主 transcript 格式解析出已完成的 `[{"user": ..., "assistant": ...}]` 列表 → 通过 stdin 喂给 `dreamory-hooks capture --home <YOUR_DREAMING_HOME> --session-id <SID>` → 打印宿主认可的空响应。
+
+**两条安全红线**：
+1. **永不阻塞对话**：桥接脚本最外层必须捕获所有异常，失败时静默输出宿主认可的合法空响应并退出 `0`。
+2. **数据目录独立**：不同 Agent 必须使用各自的 `--home` 目录，绝不混用同一目录。
+
+### 第 3 步：备份并幂等合并进宿主配置
+- 修改宿主 Hook 配置文件前**先留备份**（如 `.bak-YYYYMMDD`）。
+- 以**新增独立命名条目**的方式合并进配置，**绝不覆盖或删除用户已有的其他钩子**。
+- 强烈建议同时把 `dreamory-mcp --home <YOUR_DREAMING_HOME>` 配进宿主的 MCP 配置，补齐记事（`dreaming_record`）、检索（`dreaming_search`）与做梦（`dreaming_run_dream`）能力。
+
+### 第 4 步：跑完 3 条标准自检
+
+```bash
+# 1) 空态安全：递送事件在无记忆文件时不报错、返回合法空响应
+echo '<模拟宿主递送事件 stdin JSON>' | <你的桥接脚本> <递送事件>
+
+# 2) 捕获与去重：对同一份真实 transcript 连续跑两次捕获事件，raw 行数第 2 次必须不变
+echo '<模拟宿主捕获事件 stdin JSON>' | <你的桥接脚本> <捕获事件>
+wc -l <YOUR_DREAMING_HOME>/dreaming/raw/*.jsonl
+echo '<模拟宿主捕获事件 stdin JSON>' | <你的桥接脚本> <捕获事件>
+wc -l <YOUR_DREAMING_HOME>/dreaming/raw/*.jsonl
+
+# 3) 递送验证：写入一条临时 journal 后再触发递送事件，确认 stdout 包含该内容且格式合法
+dreamory-hooks deliver --home <YOUR_DREAMING_HOME> --session-id self-test --json
+```
+
+三项全部通过后，向用户汇报已修改的配置文件路径、备份路径与自检结果即可。

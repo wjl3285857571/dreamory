@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-368%20passed-brightgreen.svg" alt="Tests: 368 passed" />
-    <img src="https://img.shields.io/badge/version-0.2.1-orange.svg" alt="Version: 0.2.1" />
+    <img src="https://img.shields.io/badge/tests-371%20passed-brightgreen.svg" alt="Tests: 371 passed" />
+    <img src="https://img.shields.io/badge/version-0.2.2-orange.svg" alt="Version: 0.2.2" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -88,7 +88,7 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 | 档 | 适合谁 | 代价 |
 | --- | --- | --- |
 | **原生 API 档**（示例实现：`adapters/native/`） | 宿主提供原生记忆提供方 API（如 Hermes），想要逐轮递送 + 自动捕获的完整能力 | 宿主得先提供这类 API |
-| **hooks 档** `adapters/hooks/`（首发 Claude Code） | 用 Claude Code 这类带生命周期钩子的宿主 | 只有开场递送；捕获依赖钩子正常触发（可配 agent 侧协议补回大半） |
+| **hooks 档** `adapters/hooks/`（Claude Code 一键装 + [任意 Hook 宿主自适配](docs/HOOK_SELF_ADAPT.md)） | 用 Claude Code、Antigravity 等带生命周期钩子的宿主 | 仅 hooks 时无主动记事/检索工具，建议搭配 MCP 档双轨合体 |
 | **MCP 档** `adapters/mcp/` | 任意 MCP 客户端，想零改造接入 | 拉取式：无自动捕获、无保证送达（配 agent 侧协议可补回大半） |
 
 <details>

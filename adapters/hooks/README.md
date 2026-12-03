@@ -11,7 +11,23 @@ Hermes 宿主依赖（不 `import agent.*`）。
   `dreaming/raw/<session>.jsonl` 并写机械 `session_end`。委托 `core.storage` /
   `core.journal`；同一会话多次触发不重复写同一轮。
 
-## 一键安装 / 卸载
+## 任意支持 Hook 的 Agent 自适配（宿主无关原语）
+
+对于 Claude Code 之外的任意支持生命周期 Hook 的 Agent，`dreamory-hooks` 额外提供两个
+**宿主无关的标准 CLI 原语**：
+
+```bash
+# 1) 递送原语：输出当前会话应注入的记忆文本（无更新输出空；加 --json 输出 {"text":"..."}）
+dreamory-hooks deliver --home <YOUR_DREAMING_HOME> --session-id <SESSION_ID> [--json]
+
+# 2) 捕获原语：从 stdin 读取标准 JSON 轮次并去重落盘
+echo '{"session_id":"s1","turns":[{"user":"hi","assistant":"hello"}]}' \
+  | dreamory-hooks capture --home <YOUR_DREAMING_HOME> [--session-end] [--json]
+```
+
+完整 4 步自适配协议与给 Agent 的快捷指令见 [`docs/HOOK_SELF_ADAPT.md`](../../docs/HOOK_SELF_ADAPT.md)。
+
+## 一键安装 / 卸载（Claude Code）
 
 ```bash
 # 安装（写入 ~/.claude/settings.json；数据目录缺省走 DREAMING_HOME 环境变量）
