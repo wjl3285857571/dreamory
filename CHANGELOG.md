@@ -3,6 +3,14 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- 记忆冷热分层（退休区 / 复活）：综合稿里长期零命中的条目原样搬进 `dreams/RETIRED.md`
+  （不参与每轮注入），当晚素材命中后原样搬回原节。`changes.json` 新增 `retire` / `restore`
+  两个操作：搬移先暂存，整份体检过关后才落盘；同一晚固定**先复活、后退休**。
+
 ## [0.2.0] - 2026-12-03
 
 ### 变更（Breaking）
