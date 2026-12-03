@@ -86,11 +86,41 @@ cp <dreams>/SYNTHESIS.md <dreams>/archive/SYNTHESIS-<旧版头部日期>.md
 ]}
 ```
 
-  每条必须带 `reason` 与 `source`；只认 `add` / `modify` / `demote`，**没有删除操作**。
+  每条必须带 `reason` 与 `source`；只认 `add` / `modify` / `demote` / `retire` / `restore`，
+  **没有删除操作**（`retire` 是把条目原样搬进 `dreams/RETIRED.md` 的搬移，不是删除）。
   `demote` 只在正文和索引上加降权标记，不移除条目。代码应用后会对整份综合稿做 48KB、
   索引与 `###` 正文一一对应、受保护条目完整性三项体检；一项不过整单拒收。
 - **整份（深梦）**：暂存区三样是 `diary.md`、`repair.md`、`SYNTHESIS.md`，按下面的新格式
   重写整份综合稿；整份提交通道只供深梦。
+
+#### 退休 / 复活（每晚按此顺序，顺序不能反）
+
+综合稿有 48KB 硬顶、条目只增不减；长期零命中的条目原样搬进冷库 `<dreams>/RETIRED.md`，
+命中再搬回综合稿。备料包末尾两节就是本晚的清单：
+
+- 「退休库命中」表里 **实义命中 = 是** 的退休条目 → 写一条 `restore`（**先做这一步**）；
+- 「退休候选」表里 **连续零命中满 25 晚** 的条目 → 写一条 `retire`（**后做这一步**）。
+
+只处理备料包点名的条目：命中表没标「是」的不复活，候选表没出现的条目不退休。同一晚既
+复活又退休是合法的，**顺序不能反**。轻梦当晚不写 `changes.json`、旧账维护只跑降权与晋升
+提名，这两档不搬移——清单顺延到下一个完整梦之夜，届时仍先复活后退休。
+
+红线两条：
+
+1. **搬移不改一个字**——正文、标题、出处逐字保留，不许改写、润色、补日期、改分节。
+2. **`RETIRED.md` 不进每轮注入**——冷库不参与递送；也不许手改 `RETIRED.md`，搬移由
+   `dream_commit` 完成（搬回只给条目加「恢复」标记，不删条目）。
+
+变更单写法：
+
+```json
+{"op":"restore","name":"...","reason":"命中 2 词：编造、自传；跨 2 会话","source":"dreaming/dream_input/{{DATE}}.md#退休库命中"}
+{"op":"retire","section":"一、他是谁","name":"...","reason":"连续 26 晚零命中","source":"dreaming/dream_input/{{DATE}}.md#退休候选"}
+```
+
+必填字段：`restore` = `name` / `reason` / `source`（`section` 由代码从 `RETIRED.md` 元信息取，
+**不要自己带**）；`retire` = `section` / `name` / `reason` / `source`，`section` 必须与条目在
+综合稿里的 `## ` 节标题原文完全一致。
 
 ### 晋升明规则（记事 → 综合稿）
 
