@@ -364,9 +364,13 @@ def test_dream_prep_emits_retire_fields_and_sections(home):
     assert state["version"] == 1
     assert "海鸥" in state["entries"]
     rec = state["entries"]["海鸥"]
-    assert set(rec) == {"section", "keywords", "keywords_version", "first_seen",
-                        "zero_streak", "last_checked", "last_hit"}
+    assert set(rec) == {"section", "keywords", "keywords_type", "auto_retire_eligible",
+                        "keywords_version", "first_seen", "zero_streak", "last_checked",
+                        "last_hit"}
     assert rec["keywords_version"] == KEYWORDS_VERSION
+    assert rec["auto_retire_eligible"] is True
+    assert set(rec["keywords_type"]) == set(rec["keywords"])
+    assert set(rec["keywords_type"].values()) <= {"specific", "generic"}
     assert rec["first_seen"] == DATE
 
 
@@ -407,3 +411,123 @@ def test_build_day_material_groups_sessions_and_journal(home):
     journal_text = [s["text"] for s in material["sources"] if s["source"] == "journal"][0]
     assert "通气事实" in journal_text
     assert "昨天的" not in journal_text
+
+
+# ---------------------------------------------------------------------------
+# 7. 批次 4：关键词分型 + 实义命中收紧（泛词防护）
+# ---------------------------------------------------------------------------
+
+from core.retire import (  # noqa: E402
+    GENERIC,
+    SPECIFIC,
+    classify_keyword,
+    keyword_types,
+)
+
+
+def test_classify_keyword_specific_vs_generic():
+    # 标识符 / 英文词 / 引号短语里的专有中文名词 → specific
+    for word in ("SOUL.md", "ECONNRESET", "workbuddy-ai", "opendesign", "夸克", "闲鱼",
+                 "杜比视界", "自传"):
+        assert classify_keyword(word) == SPECIFIC, word
+    # 抽象/高频词 → generic
+    for word in ("成功", "包含", "实际", "失败", "回答", "回声", "半天", "切换类操作",
+                 "hermes", "token", "mini", "ok", "ai"):
+        assert classify_keyword(word) == GENERIC, word
+    assert keyword_types(["ECONNRESET", "成功"]) == {"ECONNRESET": SPECIFIC, "成功": GENERIC}
+
+
+def test_generic_only_hits_are_not_a_hit():
+    """泛词场景：只有「成功」「实际」「包含」「hermes」命中 → 不算命中。"""
+    entry = {"name": "11. 切换类操作的「成功」要包含「现在实际在跑哪个」",
+             "keywords": ["成功", "包含", "实际", "hermes"]}
+    result = score_hits(entry, _material(
+        ("session:a", "hermes 这边切换成功了，实际在跑的是别的"),
+        ("session:b", "实际跑的是 spark，成功了"),
+    ))
+    assert len(result["hits"]) >= 2 and result["sessions"] == 2
+    assert result["specific_hits"] == []
+    assert result["hit"] is False, result
+
+
+def test_specific_plus_generic_hit_is_a_hit():
+    """专有词场景：「ECONNRESET」+「成功」同会话命中 → 实义命中。"""
+    entry = {"name": "通道切换", "keywords": ["ECONNRESET", "成功", "实际"]}
+    result = score_hits(entry, _material(("session:a", "又是 ECONNRESET，切换算成功吗")))
+    assert result["hits"] == ["ECONNRESET", "成功"]
+    assert result["specific_hits"] == ["ECONNRESET"]
+    assert result["sessions"] == 1
+    assert result["hit"] is True, result
+
+
+def test_single_specific_hit_in_one_session_is_still_not_a_hit():
+    entry = {"name": "通道切换", "keywords": ["ECONNRESET", "成功"]}
+    result = score_hits(entry, _material(("session:a", "又是 ECONNRESET")))
+    assert result["specific_hits"] == ["ECONNRESET"]
+    assert result["hit"] is False
+
+
+def test_entry_without_specific_keywords_never_hits():
+    entry = {"name": "只有泛词", "keywords": ["成功", "实际"]}
+    result = score_hits(entry, _material(("session:a", "成功 实际"),
+                                        ("session:b", "成功 实际")))
+    assert result["hit"] is False
+
+
+def _generic_only_synth() -> str:
+    return ("# SYNTHESIS\n\n## 索引\n- **切换类操作的「成功」** — 九、杂\n\n"
+            "## 九、杂\n### 切换类操作的「成功」\n成功、实际、包含这三类词每晚都在。\n")
+
+
+def test_entry_without_specific_keywords_never_becomes_candidate(home):
+    """无 specific 词的条目：streak 早已超门槛，也不进 retire_candidates。"""
+    _write_synthesis(home, _generic_only_synth())
+    name = "切换类操作的「成功」"
+    state = {"version": 1, "entries": {name: {
+        "section": "九、杂", "keywords": ["成功", "实际", "包含"],
+        "keywords_version": KEYWORDS_VERSION, "first_seen": "2026-01-01",
+        "zero_streak": 40, "last_checked": "2026-12-03", "last_hit": "",
+    }}}
+    save_retire_state(home, state)
+    info = analyze(home, DATE, [{"name": name, "section": "九、杂",
+                                "body": "成功、实际、包含这三类词每晚都在。"}], [])
+    rec = info["state"]["entries"][name]
+    assert rec["auto_retire_eligible"] is False
+    assert set(rec["keywords_type"].values()) == {"generic"}
+    assert rec["keywords"] == ["成功", "实际", "包含"]  # 关键词本身不删，只是不算命中
+    assert info["retire_candidates"] == []
+
+
+def test_retire_state_records_keywords_type_and_eligible(home):
+    entries = [{"name": "海鸥", "section": "一、项目",
+                "body": "海鸥项目的部署端口是 18422，日志在「构建目录」。"}]
+    analyze(home, DATE, entries, [])
+    state = json.loads(retire_state_path(home).read_text(encoding="utf-8"))
+    rec = state["entries"]["海鸥"]
+    assert rec["keywords_type"]["海鸥"] == SPECIFIC
+    assert rec["auto_retire_eligible"] is True
+
+
+def test_real_synthesis_entry_11_is_no_longer_hit_by_generic_words():
+    """真实第 11 条回归：只有泛词命中 → 不判当天命中（批次 4 的起因）。"""
+    real = Path.home() / ".hermes" / "dreams" / "SYNTHESIS.md"
+    if not real.is_file():
+        pytest.skip("本机没有真实 SYNTHESIS.md")
+    from core.dream import _synth_entry_items  # noqa: E402
+
+    items = _synth_entry_items(real.read_text(encoding="utf-8", errors="replace"))
+    target = next((it for it in items if it["name"].startswith("11. ")), None)
+    if target is None:
+        pytest.skip("真实综合稿里没有第 11 条")
+    assert target is not None
+    words = extract_keywords(target["name"], target["body"])
+    types = keyword_types(words)
+    assert types.get("成功") == GENERIC and types.get("实际") == GENERIC
+    assert "ECONNRESET" in words and types["ECONNRESET"] == SPECIFIC
+    # 素材里只有成功/实际/hermes 这类泛词 → 不命中
+    result = score_hits({"name": target["name"], "keywords": words,
+                         "keywords_type": types},
+                        _material(("session:a", "hermes 这边切换成功了，实际在跑别的"),
+                                  ("session:b", "成功了，实际跑的是 spark")))
+    assert result["specific_hits"] == []
+    assert result["hit"] is False

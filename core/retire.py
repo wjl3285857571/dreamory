@@ -54,7 +54,12 @@ HIT_MIN_SESSIONS = 2
 KEYWORDS_MIN = 3
 KEYWORDS_MAX = 6
 # 关键词抽取算法版本：写进 retire_state.json 每条；读到版本不符 / 缺字段 → 重新抽取并覆盖
-KEYWORDS_VERSION = 1
+# v2：关键词分型（specific / generic），命中判定改用实义词门槛（批次 4）
+KEYWORDS_VERSION = 2
+
+# 关键词分型（批次 4）
+SPECIFIC = "specific"
+GENERIC = "generic"
 
 # 停用词：单字代词/虚词 + 常见两字虚词/泛词（任务书 3.2 给的样例都在里面）
 STOPWORDS: frozenset[str] = frozenset({
@@ -101,6 +106,69 @@ _STOP_SINGLE_CHARS = frozenset(w for w in STOPWORDS if len(w) == 1)
 _STOP_BY_FIRST: dict[str, list[str]] = {}
 for _word in _STOPWORDS_SORTED:
     _STOP_BY_FIRST.setdefault(_word[0], []).append(_word)
+
+# 通用词表（批次 4）：命中它们**不能**单独构成「当天又提到这条」。
+#
+# - 中文侧：抽象动词/形容词/泛化名词（「成功」「实际」「包含」…）。这类词每晚都会出现，
+#   命中了也不说明这条记忆还被需要。
+# - 拉丁侧：本域无处不在的宿主与工具名（hermes / token / mini / skill …）。它们同样是
+#   「每天都会出现」的词，区分度为零；真正的专有词（ECONNRESET、SOUL.md、workbuddy-ai、
+#   opendesign）不在表里，仍按 specific 算。
+#
+# 表外一律当具体词（含「夸克」「闲鱼」「杜比视界」这类非通用中文名词）。判断标准是
+# 「这个词能否说明具体在讲哪件事」，拿不准时偏 specific：宁可多 retire 一次人工复核，
+# 也不让一句话里两个泛词把条目永久钉住。
+GENERIC_TERMS: frozenset[str] = frozenset({
+    # 抽象动词 / 形容词
+    "成功", "失败", "包含", "实际", "回答", "回声", "验证", "检查", "操作", "切换",
+    "切换类操作", "做完", "好用", "看见", "推断", "反复问", "果断", "做准备",
+    "开始", "完成", "结束", "继续", "保持", "确认", "理解", "明白", "关注",
+    "需要", "想要", "觉得", "认为", "看到", "听到", "说到", "做到",
+    # 泛化名词 / 度量
+    "半天", "问题", "方法", "方案", "步骤", "情况", "状态", "内容", "结果",
+    "原因", "过程", "方式", "东西", "事情", "部分", "全部", "方面", "标准",
+    "第一标准", "时候", "时间", "地方", "样子", "感觉",
+    # 虚化修饰
+    "一定", "每次", "每天", "长期", "短期", "具体", "明确", "重要", "简单", "复杂",
+    "可能", "直接", "自动", "手动", "仍然成立", "旧版保留",
+    # 本域通用拉丁名（宿主 / 常用工具，每晚都出现）
+    "hermes", "dreamory", "token", "skill", "mini", "pad", "telegram", "macbook",
+    "ego", "lite", "cme", "agent", "session", "memory",
+})
+
+
+def classify_keyword(word: str) -> str:
+    """给一个关键词打类型：``specific``（能指向具体事物）或 ``generic``（泛词）。
+
+    规则（批次 4）：
+
+    - 在 :data:`GENERIC_TERMS` 里的 → generic（表优先，避免「成功」因出自引号就算专有词）
+    - 含拉丁字母 ≥3 字符、或带 ``.`` / ``_`` / ``-`` 的标识符（``SOUL.md``、``workbuddy-ai``、
+      ``ECONNRESET``）→ specific；过短的（``ok``、``ai``）无区分度 → generic
+    - 纯中文：表外的按非通用名词算 → specific
+    """
+    text = _strip_marks(str(word or "")).strip()
+    if not text:
+        return GENERIC
+    if text.lower() in GENERIC_TERMS:
+        return GENERIC
+    if re.search(r"[A-Za-z]", text):
+        if len(text) >= 3 or any(ch in text for ch in "._-"):
+            return SPECIFIC
+        return GENERIC
+    if _CJK_RE.search(text):
+        return SPECIFIC
+    return GENERIC
+
+
+def keyword_types(words: Iterable[str]) -> dict[str, str]:
+    """关键词列表 → ``{词: specific/generic}``（去重保序不丢词）。"""
+    return {str(w).strip(): classify_keyword(w) for w in words or () if str(w).strip()}
+
+
+def has_specific_keyword(words: Iterable[str]) -> bool:
+    """这条条目有没有一个能指向具体事物的关键词；没有就不参与自动退休。"""
+    return any(t == SPECIFIC for t in keyword_types(words).values())
 
 
 def _today(now: Optional[datetime.date] = None) -> str:
@@ -259,10 +327,20 @@ def load_retire_state(home: Path | str) -> dict[str, Any]:
         if not isinstance(rec, dict):
             continue
         keywords = rec.get("keywords")
+        words = [str(k) for k in keywords if str(k).strip()] if isinstance(keywords, list) else []
+        raw_types = rec.get("keywords_type")
+        types = ({str(k): str(v) for k, v in raw_types.items()
+                  if str(v) in (SPECIFIC, GENERIC)} if isinstance(raw_types, dict) else {})
+        # 旧账 / 缺分型 → 就地从关键词补算，别让老数据漏掉门槛
+        if set(types) != set(words):
+            types = keyword_types(words)
+        eligible = rec.get("auto_retire_eligible")
         clean[str(name)] = {
             "section": str(rec.get("section") or ""),
-            "keywords": [str(k) for k in keywords if str(k).strip()]
-                        if isinstance(keywords, list) else [],
+            "keywords": words,
+            "keywords_type": types,
+            "auto_retire_eligible": (eligible if isinstance(eligible, bool)
+                                     else any(t == SPECIFIC for t in types.values())),
             "keywords_version": _as_int(rec.get("keywords_version")),
             "first_seen": str(rec.get("first_seen") or ""),
             "zero_streak": _as_int(rec.get("zero_streak")),
@@ -543,13 +621,20 @@ def build_day_material(home: Path | str, date: str,
 
 
 def score_hits(entry: dict[str, Any], day_material: dict[str, Any]) -> dict[str, Any]:
-    """用当天素材给一条条目打分。
+    """用当天素材给一条条目打分（批次 4 口径）。
 
-    ``entry`` 须含 ``name`` 与 ``keywords``；``day_material`` = :func:`build_day_material`
-    的返回值。返回 ``{"name", "hits", "sessions", "hit"}``（任务书 3.3 的输出形状）。
+    ``entry`` 须含 ``name`` 与 ``keywords``（可带 ``keywords_type``）；``day_material`` =
+    :func:`build_day_material` 的返回值。
+
+    实义命中 = **specific 命中 ≥ 1** 且（总命中 ≥ 2 **或** 跨 ≥ 2 会话）。
+    只有泛词（「成功」「实际」「hermes」…）命中 → 不算命中：这类词每晚都有，命中它们
+    不说明这条记忆还被需要。没有 specific 关键词的条目永远不会命中。
+    返回 ``{"name", "hits", "specific_hits", "sessions", "hit"}``。
     """
     name = str((entry or {}).get("name") or "")
     keywords = [str(k).strip() for k in (entry or {}).get("keywords") or [] if str(k).strip()]
+    types = (entry or {}).get("keywords_type")
+    types = types if isinstance(types, dict) else keyword_types(keywords)
     sources = (day_material or {}).get("sources") or []
     hits: list[str] = []
     hit_sessions: set[str] = set()
@@ -563,8 +648,11 @@ def score_hits(entry: dict[str, Any], day_material: dict[str, Any]) -> dict[str,
                 if kw not in hits:
                     hits.append(kw)
                 hit_sessions.add(source_id)
-    hit = len(hits) >= HIT_MIN_KEYWORDS or len(hit_sessions) >= HIT_MIN_SESSIONS
-    return {"name": name, "hits": hits, "sessions": len(hit_sessions), "hit": bool(hit)}
+    specific_hits = [kw for kw in hits if types.get(kw, classify_keyword(kw)) == SPECIFIC]
+    hit = bool(specific_hits) and (len(hits) >= HIT_MIN_KEYWORDS
+                                   or len(hit_sessions) >= HIT_MIN_SESSIONS)
+    return {"name": name, "hits": hits, "specific_hits": specific_hits,
+            "sessions": len(hit_sessions), "hit": bool(hit)}
 
 
 # ---------------------------------------------------------------------------
@@ -580,7 +668,8 @@ def update_entries(state: dict[str, Any], synth_entries: Iterable[dict[str, Any]
     - 新条目：``first_seen`` = ``today``（冷启动不回溯猜测），``zero_streak`` = 0
     - 当天素材命中（实义命中）→ 清零并记 ``last_hit``；零命中 → +1
     - 同一晚重复跑 prep 幂等：``last_checked`` 已是今天 → 不再累加
-    - ``zero_streak ≥ streak_threshold`` 且当天没命中 → 进入 retire_candidates
+    - ``zero_streak ≥ streak_threshold`` 且当天没命中 **且 auto_retire_eligible** → 候选
+      （没有 specific 关键词的条目永不进候选：宁可不退，也不误退）
     """
     entries = state.setdefault("entries", {})
     candidates: list[dict[str, Any]] = []
@@ -597,6 +686,8 @@ def update_entries(state: dict[str, Any], synth_entries: Iterable[dict[str, Any]
             rec = {
                 "section": section,
                 "keywords": keywords or [name],
+                "keywords_type": {},
+                "auto_retire_eligible": False,
                 "keywords_version": KEYWORDS_VERSION,
                 "first_seen": today,
                 "zero_streak": 0,
@@ -612,15 +703,22 @@ def update_entries(state: dict[str, Any], synth_entries: Iterable[dict[str, Any]
                 rec["keywords_version"] = KEYWORDS_VERSION
             rec["section"] = section
 
-        result = score_hits({"name": name, "keywords": rec.get("keywords") or []},
-                            day_material)
+        # 分型与门槛每次按现行词表重算：改词表后老条目也立刻生效，不靠人工迁移
+        words = [str(k).strip() for k in rec.get("keywords") or [] if str(k).strip()]
+        rec["keywords_type"] = keyword_types(words)
+        rec["auto_retire_eligible"] = any(t == SPECIFIC for t in rec["keywords_type"].values())
+
+        result = score_hits({"name": name, "keywords": rec.get("keywords") or [],
+                            "keywords_type": rec["keywords_type"]}, day_material)
         if result["hit"]:
             rec["zero_streak"] = 0
             rec["last_hit"] = today
         elif rec.get("last_checked") != today:
             rec["zero_streak"] = _as_int(rec.get("zero_streak")) + 1
         rec["last_checked"] = today
-        if _as_int(rec.get("zero_streak")) >= streak_threshold and not result["hit"]:
+        if (rec["auto_retire_eligible"]
+                and _as_int(rec.get("zero_streak")) >= streak_threshold
+                and not result["hit"]):
             candidates.append({
                 "name": name,
                 "section": section,
@@ -652,7 +750,8 @@ def analyze(home: Path | str, date: str,
         if entry.get("restored"):
             continue  # 已搬回综合稿的条目不再参与退休库命中（它按综合稿条目算）
         keywords = entry.get("keywords") or extract_keywords(entry["name"], entry.get("body", ""))
-        retired_hits.append(score_hits({"name": entry["name"], "keywords": keywords},
+        retired_hits.append(score_hits({"name": entry["name"], "keywords": keywords,
+                                        "keywords_type": keyword_types(keywords)},
                                        material))
     return {"retired_hits": retired_hits, "retire_candidates": candidates,
             "state": state, "state_saved": saved}
