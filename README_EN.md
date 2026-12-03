@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://img.shields.io/badge/tests-296%20passed-brightgreen.svg" alt="Tests: 296 passed" />
-    <img src="https://img.shields.io/badge/version-0.1.0-orange.svg" alt="Version: 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.2.0-orange.svg" alt="Version: 0.2.0" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -33,15 +33,20 @@ It is not a "record everything automatically" bot: **memory writes are a sourced
 ## Quickstart
 
 ```bash
-# Install core + MCP / hooks adapters
+# Install core + Native API / MCP / hooks adapters
 pip install dreamory
 
+# Native API tier (Hermes example): set provider in config.yaml after install
+# memory:
+#   provider: dreamory
+# Note: provider name is `dreamory` since 0.2.0 (legacy `dreaming` must be updated)
+
 # MCP tier: one command (Claude Code / Codex / Gemini CLI / Cursor, any MCP client)
-uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
+uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 ```
 
 - hooks tier: one-command install into Claude Code lifecycle hooks: `python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>` — see `adapters/hooks/README.md`.
-- Native API tier: for hosts that provide a native memory-provider API, with per-turn delivery and capture by the host — the fullest capability. A native API tier example implementation ships in `adapters/native/` (currently for Hermes's `MemoryProvider`); any other host (e.g. DeepSeek Harness) only needs a thin translation shell under `adapters/` mapping to `core.*`.
+- Native API tier: for hosts that provide a native memory-provider API, with per-turn delivery and capture by the host — the fullest capability. A native API tier example implementation ships in `adapters/native/` (currently for Hermes's `MemoryProvider`; after `pip install dreamory`, set `memory.provider: dreamory` without symlinks or `sys.path` hacks); any other host (e.g. DeepSeek Harness) only needs a thin translation shell under `adapters/` mapping to `core.*`.
 - The MCP tier exposes the five core capabilities as standard MCP tools/resources with zero external dependencies — see `adapters/mcp/README.md`.
 
 ## How It Works

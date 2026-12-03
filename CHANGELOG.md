@@ -3,6 +3,15 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] - 2026-12-03
+
+### 变更（Breaking）
+
+- 记忆提供方名 `dreaming` → `dreamory`；Hermes 配置改为 `memory.provider: dreamory`
+- wheel 不再排除 `adapters/native`，并声明 `hermes_agent.memory_providers` entry point，
+  `pip install dreamory` 即可作为 Hermes 记忆提供方使用，无需软链或 `sys.path` 处理
+- 命令行新增 `dreamory-mcp` / `dreamory-hooks`，旧名 `dreaming-*` 保留为别名
+
 ## [0.1.0] - 2026-12-02
 
 ### 新增

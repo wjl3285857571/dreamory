@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://img.shields.io/badge/tests-296%20passed-brightgreen.svg" alt="Tests: 296 passed" />
-    <img src="https://img.shields.io/badge/version-0.1.0-orange.svg" alt="Version: 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.2.0-orange.svg" alt="Version: 0.2.0" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -33,15 +33,20 @@
 ## 快速开始
 
 ```bash
-# 安装（core + MCP / hooks 两个适配层）
+# 安装（core + 原生 API / MCP / hooks 三档适配层）
 pip install dreamory
 
+# 原生 API 档（Hermes 示例）：安装后直接在 config.yaml 指定 provider
+# memory:
+#   provider: dreamory
+# 注：provider 名自 0.2.0 起为 dreamory，旧配置 dreaming 需改为 dreamory
+
 # MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
-uvx --offline --from . dreaming-mcp --home <YOUR_DREAMING_HOME>
+uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 ```
 
 - hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
-- 原生 API 档：给自带记忆提供方 API 的宿主用，宿主每轮自动递送与捕获，能力最完整；仓库里附了一份原生 API 档示例实现 `adapters/native/`（当前对接 Hermes `MemoryProvider`），其他宿主（如 DeepSeek Harness 等）照着在 `adapters/` 下加一层薄翻译壳映射到 `core.*` 即可接入。
+- 原生 API 档：给自带记忆提供方 API 的宿主用，宿主每轮自动递送与捕获，能力最完整；仓库里附了一份原生 API 档示例实现 `adapters/native/`（当前对接 Hermes `MemoryProvider`，`pip install dreamory` 后通过 `memory.provider: dreamory` 启用，无需软链或 `sys.path`），其他宿主（如 DeepSeek Harness 等）照着在 `adapters/` 下加一层薄翻译壳映射到 `core.*` 即可接入。
 - MCP 档把 `core/` 的五个核心能力暴露为标准 MCP 工具/资源，零外部依赖，详见 `adapters/mcp/README.md`。
 
 ## 它怎么工作
