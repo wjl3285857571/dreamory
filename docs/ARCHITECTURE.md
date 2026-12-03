@@ -84,4 +84,4 @@
 | `adapters/hooks/` | `SessionStart` / `Stop` 生命周期钩子 | Claude Code 等 | `core.*` |
 | `adapters/mcp/` | MCP 工具 / 资源（stdio JSON-RPC 2.0） | 任意 MCP 客户端 | `core.*` |
 
-三档都是**薄壳**：只做协议翻译，业务逻辑全部委托 `core.*`，零外部依赖（`adapters/native/` 若接入真实 Hermes 宿主则对接其 `agent.memory_provider`，故从 wheel 排除、只随仓库分发；其他支持外置记忆接口的宿主也可仿照它在 `adapters/` 下新增薄翻译层）。
+三档都是**薄壳**：只做协议翻译，业务逻辑全部委托 `core.*`，零外部依赖（`adapters/native/` 若接入真实 Hermes 宿主则对接其 `agent.memory_provider`，自 0.2.0 起随 wheel 分发并经 entry point 注册为 dreamory 提供方；其他支持外置记忆接口的宿主也可仿照它在 `adapters/` 下新增薄翻译层）。

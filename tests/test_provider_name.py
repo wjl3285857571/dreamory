@@ -41,3 +41,8 @@ def test_plugin_manifests_renamed_to_dreamory():
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert re.search(r"^name:\s*dreamory\s*$", text, re.MULTILINE), rel
         assert re.search(r"^version:\s*0\.2\.0\s*$", text, re.MULTILINE), rel
+
+
+def test_provider_class_reports_dreamory_name():
+    from adapters.native import DreamingMemoryProvider
+    assert DreamingMemoryProvider().name == "dreamory"
