@@ -1,7 +1,7 @@
-name: dreaming
-version: 0.1.0
-description: "Dreaming memory provider skeleton (phase 1): static pointers to ~/.hermes/dreams, no memory features yet."
+name: dreamory
+version: 0.2.0
+description: "dreamory memory provider — 存原文 / 记事 / 逐轮递送 / 检索 / 每夜做梦（Hermes MemoryProvider 原生档）"
 kind: exclusive
 requires_hermes: ">=0.21"
-tags: [memory-provider, dreaming]
+tags: [memory-provider, dreamory, dreaming]
 pip_dependencies: []

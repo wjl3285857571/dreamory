@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dreamory"
-version = "0.1.0"
+version = "0.2.0"
 description = "dreaming 记忆提供方：宿主无关核心（core/）+ MCP / hooks 适配层（存原文 / 记事 / 取递送 / 检索 / 跑梦）"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -28,16 +28,18 @@ classifiers = [
 ]
 
 [project.scripts]
+dreamory-mcp = "adapters.mcp.server:main"
+dreamory-hooks = "adapters.hooks.hooks:main"
 dreaming-mcp = "adapters.mcp.server:main"
 dreaming-hooks = "adapters.hooks.hooks:main"
 
+[project.entry-points."hermes_agent.memory_providers"]
+dreamory = "adapters.native"
+
 [tool.hatch.build.targets.wheel]
-# 只打包宿主无关的 core/ 与 adapters/（adapters.mcp / adapters.hooks 纯标准库，可独立
-# 导入）。adapters/native/ 依赖宿主 agent.memory_provider（非 pip 依赖），故从 wheel 排除
-# （源码仍保留在仓库与 sdist 源树内，Hermes 插件走 plugin.yaml 通道分发）。
+# native 适配器随包分发：对宿主是软依赖，可直接作为 Hermes 记忆提供方安装。
 # plugin/（向后兼容垫片）、tests/、docs/ 与私有同步层一律不进公共包。
 packages = ["core", "adapters"]
-exclude = ["adapters/native"]
 
 [tool.hatch.build.targets.sdist]
 # 显式只打公共分发文件，避免私有同步层、内部报告（docs/）、兼容垫片（plugin/）与测试
