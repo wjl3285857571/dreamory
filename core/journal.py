@@ -39,11 +39,16 @@ from .strength import StrengthLedger  # prefetch 递送时记「被用」
 JOURNAL_FILENAME = "journal.jsonl"
 PEER_JOURNAL_FILENAME = "journal-peer.jsonl"
 STATE_FILENAME = "journal_state.json"
+DAILY_STATE_FILENAME = "daily_state.json"
 # (file, watermark key in journal_state.json) — 本机在前、peer 在后；peer 文件只读
 SOURCES = ((JOURNAL_FILENAME, "offset"), (PEER_JOURNAL_FILENAME, "peer_offset"))
 DEV_LOG_FILENAME = "dev.log"
 FORMAT_VERSION = 1
 DEFAULT_JOURNAL_MAX_CHARS = 4000
+DEFAULT_DAILY_MAX_CHARS = 2000
+DAILY_WINDOW_HOURS = 24
+DAILY_WINDOW_TYPES = ("daily", "fact", "decision")
+DAILY_SOURCES = ((JOURNAL_FILENAME, "daily_offset"), (PEER_JOURNAL_FILENAME, "daily_peer_offset"))
 
 TOOL_NAME = "dreaming_record"
 ENTRY_TYPES = ("daily", "fact", "decision", "fix", "session_end")
@@ -78,6 +83,7 @@ TOOL_SCHEMA: dict[str, Any] = {
 }
 
 JOURNAL_HEADER = "## 跨会话动态（journal）"
+DAILY_HEADER = "## 跨会话动态 · 近 24 小时（daily）"
 
 
 def _now() -> str:
@@ -106,6 +112,20 @@ def _int_config(value: Any, default: int) -> int:
     return parsed if parsed > 0 else default
 
 
+def _parse_ts(ts: Any) -> Optional[datetime.datetime]:
+    """解析 ISO 时间戳为带时区的 datetime；解析失败返回 None。"""
+    raw = str(ts or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo)
+    return dt
+
+
 def _offsets_of(record: Any) -> dict[str, int]:
     """Per-file watermarks of one session's state record. Legacy records
     ``{"offset": N}`` (local only) read as ``peer_offset = 0``: everything
@@ -120,6 +140,62 @@ def _offsets_of(record: Any) -> dict[str, int]:
     return offsets
 
 
+def _daily_offsets_of(daily_record: Any, inc_offsets: dict[str, int]) -> dict[str, int]:
+    """daily 段同会话水位：新会话（两边都无记录）从 0 开始拿完整 24h 窗口；
+    已存在的老会话首次升级时继承其增量水位，避免重复重发已看过的旧条目。"""
+    if isinstance(daily_record, dict):
+        out: dict[str, int] = {}
+        for _fn, key in DAILY_SOURCES:
+            val = daily_record.get(key)
+            out[key] = val if (isinstance(val, int) and not isinstance(val, bool) and val > 0) else 0
+        return out
+    return {
+        d_key: inc_offsets[inc_key]
+        for (_fn1, inc_key), (_fn2, d_key) in zip(SOURCES, DAILY_SOURCES)
+    }
+
+
+def _skipped_of(daily_record: Any) -> dict[str, set[int]]:
+    """本会话已在 daily 段展示、但增量水位尚未越过的行号集合（按文件名分）。"""
+    out: dict[str, set[int]] = {fn: set() for fn, _k in SOURCES}
+    if not isinstance(daily_record, dict):
+        return out
+    raw = daily_record.get("daily_skipped")
+    if isinstance(raw, dict):
+        for fn in out:
+            vals = raw.get(fn)
+            if isinstance(vals, list):
+                out[fn] = {v for v in vals if isinstance(v, int) and not isinstance(v, bool) and v > 0}
+    return out
+
+
+def _format_daily_block(rendered_lines: list[str], limit: int) -> tuple[str, int]:
+    """按 daily_max_chars 组装 daily 段：超长时按最旧先丢，并明示「还有 N 条更早的未显示」。
+
+    返回 ``(完整块文本, 被丢弃条数)``。至少保留最新 1 条完整显示，绝不静默截断。
+    """
+    if not rendered_lines:
+        return "", 0
+    full = DAILY_HEADER + "\n" + "\n".join(rendered_lines)
+    if len(full) <= limit:
+        return full, 0
+
+    total = len(rendered_lines)
+    # 从最新往前尽量多保留条目，留出头部与尾部「还有 N 条更早的未显示」提示的空间
+    for drop in range(1, total):
+        kept = rendered_lines[drop:]
+        notice = f"（还有 {drop} 条更早的未显示）"
+        block = DAILY_HEADER + "\n" + "\n".join(kept) + "\n" + notice
+        if len(block) <= limit:
+            return block, drop
+    # 极端情况：连最新 1 条单独都超 limit → 仍完整保留最新 1 条，绝不静默截断
+    drop = total - 1
+    if drop > 0:
+        notice = f"（还有 {drop} 条更早的未显示）"
+        return DAILY_HEADER + "\n" + rendered_lines[-1] + "\n" + notice, drop
+    return DAILY_HEADER + "\n" + rendered_lines[-1], 0
+
+
 class Journal:
     """Append-only journal store + per-session watermark delivery.
 
@@ -132,6 +208,7 @@ class Journal:
         self._dreaming_dir = dreaming_dir
         self._journal_path = dreaming_dir / JOURNAL_FILENAME
         self._state_path = dreaming_dir / STATE_FILENAME
+        self._daily_state_path = dreaming_dir / DAILY_STATE_FILENAME
         self._dev_log = dreaming_dir / DEV_LOG_FILENAME
         self._strength = StrengthLedger(dreaming_dir.parent)  # 递送记被用
 
@@ -195,48 +272,129 @@ class Journal:
 
     # -- read side (synchronous in prefetch, never raises) --------------------
 
-    def deliver(self, session_id: str, config: dict) -> str:
-        """New entries since this session's per-file watermarks, capped at
-        ``journal_max_chars`` (old→new; local file first, then peer), as one
-        rendered block; ``""`` when nothing to deliver. Own entries are skipped
-        but the watermarks pass them. Each file's watermark advances on its own."""
+    def deliver(self, session_id: str, config: dict, *,
+                now: Optional[datetime.datetime] = None) -> str:
+        """Assemble the cross-session journal delivery (daily 24h window +
+        per-file watermark increment) in one place for all three tiers
+        (native prefetch / MCP / hooks).
+
+        - daily 段：最近 24 小时内的 daily / fact / decision 条目，按时间升序；
+          每个新会话拿全窗口（不受增量水位影响），同一会话内仅补发窗口内新条目；
+          超 ``daily_max_chars``（默认 2000）时按最旧先丢并明示「还有 N 条更早的未显示」。
+        - 增量段：书签之后、且未在 daily 段出现过的未读条目，受 ``journal_max_chars`` 约束。
+        - 无内容时整段不出现，返回 ``""``。本会话自己写的条目不递回给自己。
+        """
         try:
             sid = str(session_id or "")
             limit = _int_config(config.get("journal_max_chars"), DEFAULT_JOURNAL_MAX_CHARS)
+            daily_limit = _int_config(config.get("daily_max_chars"), DEFAULT_DAILY_MAX_CHARS)
+            ref_now = now or datetime.datetime.now().astimezone()
+            cutoff = ref_now - datetime.timedelta(hours=DAILY_WINDOW_HOURS)
+
             state = self._load_state()
-            offsets = _offsets_of(state.get(sid))
+            rec = state.get(sid)
+            offsets = _offsets_of(rec)
             new_offsets = dict(offsets)
 
-            lines: list[str] = []
-            delivered: list[dict[str, Any]] = []  # 实际递出的条目，记「被用」
+            daily_state = self._load_daily_state()
+            daily_rec = daily_state.get(sid)
+            daily_offsets = _daily_offsets_of(daily_rec, offsets)
+            new_daily_offsets = dict(daily_offsets)
+            skipped_by_file = _skipped_of(daily_rec)
+
+            # 预读两个文件，保证 daily 段与增量段看到同一份快照
+            all_rows: dict[str, list[tuple[int, dict[str, Any]]]] = {
+                filename: self._read_entries(self._dreaming_dir / filename)
+                for filename, _key in SOURCES
+            }
+
+            # -- 1) daily 段：最近 24h 的 daily / fact / decision --------------
+            daily_candidates: list[tuple[datetime.datetime, int, str, int, dict[str, Any]]] = []
+            seq = 0
+            for (filename, _inc_key), (_fn2, d_key) in zip(SOURCES, DAILY_SOURCES):
+                d_off = daily_offsets[d_key]
+                new_d_off = d_off
+                for index, entry in all_rows[filename]:
+                    if index <= d_off:
+                        continue
+                    new_d_off = index
+                    entry_sid = str(entry.get("session_id") or "")
+                    if entry_sid == sid:
+                        continue
+                    if entry.get("type") not in DAILY_WINDOW_TYPES:
+                        continue
+                    ts_dt = _parse_ts(entry.get("ts"))
+                    if ts_dt is None or ts_dt < cutoff:
+                        continue
+                    seq += 1
+                    daily_candidates.append((ts_dt, seq, filename, index, entry))
+                new_daily_offsets[d_key] = new_d_off
+
+            daily_candidates.sort(key=lambda item: (item[0], item[1]))
+            daily_lines: list[str] = []
+            daily_entries_delivered: list[dict[str, Any]] = []
+            daily_covered: set[tuple[str, int]] = set()
+            for _ts_dt, _seq, filename, index, entry in daily_candidates:
+                daily_lines.append(
+                    f"- [{display_ts(entry.get('ts'))}] {entry.get('type')}: {entry.get('text')}"
+                )
+                daily_entries_delivered.append(entry)
+                daily_covered.add((filename, index))
+
+            daily_block, daily_dropped = _format_daily_block(daily_lines, daily_limit)
+            if daily_dropped:
+                daily_entries_delivered = daily_entries_delivered[daily_dropped:]
+
+            # -- 2) 记事增量段：跳过已在 daily 段出现过的条目 ------------------
+            inc_lines: list[str] = []
+            inc_delivered: list[dict[str, Any]] = []
             used = len(JOURNAL_HEADER)
             for filename, key in SOURCES:
                 offset = offsets[key]
                 new_offset = offset
-                for index, entry in self._read_entries(self._dreaming_dir / filename):
+                skipped = skipped_by_file[filename]
+                for index, entry in all_rows[filename]:
                     if index <= offset:
+                        continue
+                    if (filename, index) in daily_covered or index in skipped:
+                        new_offset = index  # 已在 daily 段覆盖，不再重复递送；水位照常越过
+                        skipped.discard(index)
                         continue
                     entry_sid = str(entry.get("session_id") or "")
                     if entry_sid == sid:
                         new_offset = index  # never deliver to the writer itself; still advance
                         continue
                     line = f"- [{display_ts(entry.get('ts'))}] {entry.get('type')}: {entry.get('text')}"
-                    if lines and used + 1 + len(line) > limit:
+                    if inc_lines and used + 1 + len(line) > limit:
                         break  # budget full: watermark stops at the last delivered entry
-                    lines.append(line)
-                    delivered.append(entry)
+                    inc_lines.append(line)
+                    inc_delivered.append(entry)
                     used += len(line) + 1
                     new_offset = index
                 new_offsets[key] = new_offset
-            if not lines:
-                if new_offsets != offsets:
-                    self._write_state(sid, new_offsets)
+                # 若增量预算提前截停，把尚未越过的 daily 覆盖行号记进 skipped，防下轮重复
+                for fn, idx in daily_covered:
+                    if fn == filename and idx > new_offset:
+                        skipped.add(idx)
+
+            inc_block = (JOURNAL_HEADER + "\n" + "\n".join(inc_lines)) if inc_lines else ""
+            blocks = [b for b in (daily_block, inc_block) if b]
+
+            if new_offsets != offsets:
+                self._write_state(sid, new_offsets)
+            if new_daily_offsets != daily_offsets or any(skipped_by_file.values()):
+                self._write_daily_state(sid, new_daily_offsets, skipped_by_file)
+            if not blocks:
                 return ""
-            self._write_state(sid, new_offsets)
-            self._strength.record_journal_delivery(delivered)  # 递送 = 被用
-            text = JOURNAL_HEADER + "\n" + "\n".join(lines)
-            self._log(f"deliver session={sid!r} entries={len(lines)} offsets "
-                      f"{offsets}->{new_offsets} chars={len(text)}")
+            all_delivered = daily_entries_delivered + inc_delivered
+            if all_delivered:
+                self._strength.record_journal_delivery(all_delivered)  # 递送 = 被用
+            text = "\n\n".join(blocks)
+            self._log(
+                f"deliver session={sid!r} daily={len(daily_entries_delivered)} "
+                f"daily_dropped={daily_dropped} inc={len(inc_lines)} "
+                f"offsets {offsets}->{new_offsets} chars={len(text)}"
+            )
             return text
         except Exception as exc:
             self._log(f"deliver failed for session {session_id!r}: {exc!r}")
@@ -308,6 +466,36 @@ class Journal:
             os.replace(tmp, self._state_path)
         except Exception as exc:
             self._log(f"failed to write journal_state.json: {exc!r}")
+
+    def _load_daily_state(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self._daily_state_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            self._log(f"daily_state.json unreadable, treating as empty: {exc!r}")
+            return {}
+
+    def _write_daily_state(self, session_id: str, daily_offsets: dict[str, int],
+                           skipped_by_file: Optional[dict[str, set[int]]] = None) -> None:
+        try:
+            state = self._load_daily_state()
+            entry: dict[str, Any] = {
+                key: int(daily_offsets.get(key) or 0) for _filename, key in DAILY_SOURCES
+            }
+            if skipped_by_file:
+                cleaned = {fn: sorted(idxs) for fn, idxs in skipped_by_file.items() if idxs}
+                if cleaned:
+                    entry["daily_skipped"] = cleaned
+            state[str(session_id or "")] = entry
+            self._dreaming_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._daily_state_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8")
+            os.replace(tmp, self._daily_state_path)
+        except Exception as exc:
+            self._log(f"failed to write daily_state.json: {exc!r}")
 
     def _log(self, message: str) -> None:
         """Best-effort append to dev.log; failure here is silent by design."""

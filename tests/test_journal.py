@@ -99,11 +99,11 @@ def test_over_limit_delivered_in_two_rounds(home):
     cfg_path = home / "dreaming" / "config.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps({"journal_max_chars": 120}), encoding="utf-8")
-    # 第三方会话连续写 3 条长事实（每条渲染后 ~70-80 字符，两条就超 120）
+    # 第三方会话连续写 3 条长修复（走增量段 journal_max_chars，每条渲染后 ~50-60 字符，两条就超 120）
     pw = _make_provider(home, "writer")
-    texts = [f"测试项目海鸥的事实条目第 {i} 号：端口语义占位内容" for i in range(1, 4)]
+    texts = [f"测试项目海鸥的修复条目第 {i} 号：端口语义占位内容" for i in range(1, 4)]
     for t in texts:
-        pw.handle_tool_call("dreaming_record", {"type": "fact", "text": t})
+        pw.handle_tool_call("dreaming_record", {"type": "fix", "text": t})
     pb = _make_provider(home, "reader")
     rounds: list[str] = []
     for i in range(6):  # 上限 120，每条渲染后 ~50 字符：需要多轮递完
