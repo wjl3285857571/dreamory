@@ -199,11 +199,11 @@ def test_all_three_delivery_surfaces_include_daily_section(tmp_path, monkeypatch
     assert DAILY_HEADER in hooks_out and "下午完成了单元测试重构" in hooks_out
 
 
-def test_three_guidance_surfaces_share_recording_rules():
+def test_three_guidance_surfaces_share_recording_rules(tmp_path):
     from adapters.native import PROMPT_BLOCK
     from core.journal import RECORDING_RULES
 
-    srv = DreamingMCPServer(REPO_ROOT / ".tmp-unused")
+    srv = DreamingMCPServer(tmp_path / "mcp-home")
     mcp_desc = srv._tools["dreaming_record"]["description"]
     guide_text = (REPO_ROOT / "docs" / "HOOK_SELF_ADAPT.md").read_text(encoding="utf-8")
 
