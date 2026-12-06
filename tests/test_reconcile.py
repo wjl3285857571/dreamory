@@ -75,10 +75,17 @@ def _sha256(p: Path) -> str:
 def test_build_reconcile_candidates_lists_duplicate_and_conflict():
     host = {"MEMORY.md": f"{DUP_LINE}\n{CONFLICT_HOST}\n"}
     synth = f"# S\n## 一\n\n### 结论先行\n{DUP_LINE}\n\n### 端口\n{CONFLICT_DREAM}\n"
+    # v0.3.0 默认降级口径：只报真矛盾，重复/小出入不进对账单
     cands = reconcile.build_reconcile_candidates(host, synth)
     types = {(c["type"], c["host"]["text"], c["dream"]["text"]) for c in cands}
-    assert ("duplicate", DUP_LINE, DUP_LINE) in types
     assert ("conflict", CONFLICT_HOST, CONFLICT_DREAM) in types
+    assert not any(c["type"] == "duplicate" for c in cands)
+    # 肯否定相反说法也判为真矛盾
+    cands_neg = reconcile.build_reconcile_candidates(
+        {"MEMORY.md": "代理服务默认启用缓存"},
+        "# S\n## 一\n\n### 缓存\n代理服务禁止使用缓存\n",
+    )
+    assert len(cands_neg) == 1 and cands_neg[0]["type"] == "conflict"
 
 
 def test_build_reconcile_candidates_no_shared_content_is_empty():
@@ -109,17 +116,17 @@ def test_prep_reconcile_lists_and_sha256_unchanged(home):
     assert rec["skipped"] is False
     assert str(_host_memory_file(home)) in [str(x) for x in rec["host_files_read"]]
     pairs = {(c["type"], c["host"]["text"], c["dream"]["text"]) for c in rec["candidates"]}
-    assert ("duplicate", DUP_LINE, DUP_LINE) in pairs
     assert ("conflict", CONFLICT_HOST, CONFLICT_DREAM) in pairs
+    assert not any(c["type"] == "duplicate" for c in rec["candidates"])
 
     # 零改动证据：预演前后宿主两文件哈希一致
     assert _sha256(_host_memory_file(home)) == mem_before
     assert _sha256(_host_user_file(home)) == usr_before
 
-    # 备料包里有对账节
+    # 备料包里有对账节（v0.3.0 降级口径：只报真矛盾）
     text = (home / "dreaming" / "dream_input" / f"{DATE}.md").read_text(encoding="utf-8")
     assert "## 对账" in text
-    assert "疑似重复" in text and "疑似冲突" in text
+    assert "真矛盾" in text and "疑似冲突" in text
 
 
 def test_prep_reconcile_degrades_silently_when_host_missing(home):

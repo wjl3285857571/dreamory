@@ -955,12 +955,23 @@ def _reconcile_material(home: Path, date: str, cfg: dict[str, Any],
     if repair_file.is_file():
         repair_text = repair_file.read_text(encoding="utf-8", errors="replace")
     candidates = reconcile.build_reconcile_candidates(
-        host_mem["texts"], syn_text, diary_text, repair_text)
+        host_mem["texts"], syn_text, diary_text, repair_text, conflicts_only=True)
+    # 顺带读取当日简报超 max_prefetch_chars 告警（如有，只在对账里提一句，不截断递送）
+    delivery_warnings: list[dict[str, Any]] = []
+    wpath = home / "dreaming" / "delivery_warnings.json"
+    if wpath.is_file():
+        try:
+            raw_w = json.loads(wpath.read_text(encoding="utf-8"))
+            if isinstance(raw_w, list):
+                delivery_warnings = [w for w in raw_w if isinstance(w, dict) and w.get("date") == date]
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            delivery_warnings = []
     return {
         "skipped": host_mem["skipped"],
         "reason": host_mem["reason"],
         "candidates": candidates,
         "host_files_read": list(host_mem["texts"].keys()),
+        "delivery_warnings": delivery_warnings,
     }
 
 
@@ -1223,28 +1234,39 @@ def _render_retire_sections(retired_hits: Optional[list[dict[str, Any]]],
 
 
 def _render_reconcile_section(reconcile_result: Optional[dict[str, Any]]) -> list[str]:
-    """对账节——宿主记忆与 dream 记录比对，只列不裁，裁决权在用户。"""
+    """对账节（v0.3.0 降级口径）：小出入由梦自对齐（只改综合稿，绝不写宿主文件），
+    只有真矛盾才出对账单交用户裁决；简报超告警线时在此附带一句提醒。"""
     if not reconcile_result:
         return []
     lines: list[str] = ["", "## 对账（宿主记忆 vs 综合稿/日记/台账）", ""]
+    d_warns = reconcile_result.get("delivery_warnings") or []
+    if d_warns:
+        peak = max(int(w.get("chars") or 0) for w in d_warns)
+        lim = int(d_warns[-1].get("limit") or 0)
+        lines += [
+            f"> ⚠ 简报体积告警：当日有 {len(d_warns)} 次递送超过 `max_prefetch_chars`（最高 {peak} > {lim} 字符，未截断）。",
+            "",
+        ]
     if reconcile_result.get("skipped"):
         lines += [f"> {reconcile_result.get('reason') or '宿主记忆文件不可读，跳过对账'}", ""]
         return lines
     candidates = reconcile_result.get("candidates") or []
     if not candidates:
-        lines += ["> 未发现疑似重复或冲突条目。", ""]
+        lines += [
+            "> 未发现真矛盾（小出入请按「事实以宿主为准，只改综合稿、绝不写宿主文件」自对齐，本晚无需出对账单）。",
+            "",
+        ]
         return lines
     lines += [
-        "> 疑似重复/冲突仅作提名参考，**只列不裁**——梦把确认项写进 `reconcile.md`，",
-        "> 裁决权在用户，任何一条都不许实现方或梦自行改宿主文件 / 综合稿 / 删条目。",
+        "> 小出入由梦按既定规则自对齐（事实以宿主为准，只改综合稿、绝不写宿主文件）；",
+        "> 以下**真矛盾**须写进 `reconcile.md` 交用户裁决，绝不修改宿主文件。",
         "",
     ]
     for i, c in enumerate(candidates, 1):
-        kind = "重复" if c["type"] == "duplicate" else "冲突"
         host = c["host"]
         dream = c["dream"]
         lines += [
-            f"### {i}. 疑似{kind}",
+            f"### {i}. 疑似冲突（真矛盾）",
             "",
             f"- 宿主侧（{host['source']}）：`{host['text']}`",
             f"- dream 侧（{dream['source']}）：`{dream['text']}`",

@@ -108,14 +108,46 @@ def load_host_memory(home: Path, config: dict[str, Any]) -> dict[str, Any]:
     return {"texts": texts, "skipped": False, "reason": ""}
 
 
+_NEG_TOKENS = ("不许", "不要", "禁止", "禁用", "关闭", "停用", "取消", "废弃", "绝不", "不再", "拒绝", "不用", "不能")
+_POS_TOKENS = ("启用", "开启", "必须", "固定", "保留", "允许", "采用", "使用", "坚持")
+
+
+def _has_neg(text: str) -> bool:
+    return any(tok in text for tok in _NEG_TOKENS)
+
+
+def _has_pos(text: str) -> bool:
+    return any(tok in text for tok in _POS_TOKENS)
+
+
+def _is_true_contradiction(h_text: str, d_text: str, hk: set[str], dk: set[str]) -> bool:
+    """同一件事两个相反说法：共享关键主题词（或中文 bigram 重叠 ≥ 0.25），且数值冲突或肯否定相反。"""
+    same_topic = bool(hk & dk) or _sim(h_text, d_text) >= 0.25
+    if not same_topic:
+        return False
+    hn = _numbers(h_text)
+    dn = _numbers(d_text)
+    if hn and dn and hn != dn:
+        return True
+    h_neg, d_neg = _has_neg(h_text), _has_neg(d_text)
+    h_pos, d_pos = _has_pos(h_text), _has_pos(d_text)
+    if (h_neg and d_pos and not d_neg) or (d_neg and h_pos and not h_neg):
+        return True
+    return False
+
+
 def build_reconcile_candidates(host_texts: dict[str, str],
                                synth_text: str = "",
                                diary_text: str = "",
-                               repair_text: str = "") -> list[dict[str, Any]]:
-    """宿主两文件 × dream 记录（SYNTHESIS / 当日日记 / 台账）比对，产出疑似重复/冲突。
+                               repair_text: str = "",
+                               *,
+                               conflicts_only: bool = True) -> list[dict[str, Any]]:
+    """宿主两文件 × dream 记录（SYNTHESIS / 当日日记 / 台账）比对。
 
-    每条候选：``{"type": "duplicate"|"conflict", "host": {"text", "source"},
-    "dream": {"text", "source"}}``。只列不裁——本函数不写任何文件、不改任何条目。
+    v0.3.0 降级口径（默认 ``conflicts_only=True``）：
+    - 小出入 / 重复由梦按既定规则自对齐（事实以宿主文件为准，只改综合稿一侧，绝不写宿主文件），
+      不再产出对账单打扰用户；
+    - 只有**真矛盾**（同一件事数值不同或肯否定相反）才产出 ``type="conflict"`` 候选进入对账单。
     """
     host_statements: list[dict[str, str]] = []
     for source, text in (host_texts or {}).items():
@@ -132,18 +164,16 @@ def build_reconcile_candidates(host_texts: dict[str, str],
     seen: set[tuple[str, str, str, str]] = set()
     for h in host_statements:
         hk = _keys(h["text"])
-        hn = _numbers(h["text"])
         for d in dream_statements:
             pair = (h["source"], h["text"], d["source"], d["text"])
             if pair in seen:
                 continue
-            if _sim(h["text"], d["text"]) >= DUP_BIGRAM_SIM:
+            dk = _keys(d["text"])
+            if _is_true_contradiction(h["text"], d["text"], hk, dk):
+                seen.add(pair)
+                candidates.append({"type": "conflict", "host": h, "dream": d})
+                continue
+            if not conflicts_only and _sim(h["text"], d["text"]) >= DUP_BIGRAM_SIM:
                 seen.add(pair)
                 candidates.append({"type": "duplicate", "host": h, "dream": d})
-                continue
-            if hk & _keys(d["text"]):
-                dn = _numbers(d["text"])
-                if hn and dn and hn != dn:
-                    seen.add(pair)
-                    candidates.append({"type": "conflict", "host": h, "dream": d})
     return candidates
