@@ -82,7 +82,11 @@ STAGING_FILES = (DIARY_FILENAME, REPAIR_FILENAME, SYNTHESIS_FILENAME, CHANGES_FI
 # 梦在 staging 写对账单 reconcile.md，commit 搬到 dreams/reconcile/<date>.md
 RECONCILE_FILENAME = "reconcile.md"
 RECONCILE_DIRNAME = "reconcile"
-STAGING_FILES = STAGING_FILES + (RECONCILE_FILENAME,)
+# 深梦整份提交可选元信息（标注实质变更条目）；变化状态落盘在 dreaming/section_state.json
+COMMIT_META_FILENAME = "commit_meta.json"
+SECTION_STATE_FILENAME = "section_state.json"
+RECENT_CHANGES_NIGHTS = 3
+STAGING_FILES = STAGING_FILES + (RECONCILE_FILENAME, COMMIT_META_FILENAME)
 DIARY_MAX_BYTES = 4096     # 4KB 硬顶
 SYNTHESIS_MAX_BYTES = 49152  # 48KB 硬顶
 CHANGES_DIRNAME = "changes"
@@ -615,6 +619,138 @@ def missed_dream_dates(home: Optional[Path | str] = None, *,
             continue
     dreams_dir = base / "dreams"
     return sorted(d for d in active_dates if not (dreams_dir / f"{d}.md").is_file())
+
+
+def section_state_path(home: Path | str) -> Path:
+    return Path(home) / "dreaming" / SECTION_STATE_FILENAME
+
+
+def load_section_state(home: Path | str) -> dict[str, Any]:
+    """读 ``dreaming/section_state.json``；缺失/损坏 → 空结构（不抛异常）。"""
+    path = section_state_path(home)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return {"version": 1, "entries": {}, "nights": []}
+    if not isinstance(raw, dict):
+        return {"version": 1, "entries": {}, "nights": []}
+    entries = raw.get("entries") if isinstance(raw.get("entries"), dict) else {}
+    nights = raw.get("nights") if isinstance(raw.get("nights"), list) else []
+    return {"version": 1, "entries": entries, "nights": nights}
+
+
+def save_section_state(home: Path | str, state: dict[str, Any]) -> bool:
+    """原子落盘 ``dreaming/section_state.json``；失败返回 False。"""
+    path = section_state_path(home)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _entry_content_hash(body: str) -> str:
+    return hashlib.sha256(str(body or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def update_section_state(home: Path | str, syn_text: str, date: str, *,
+                         incremental: bool,
+                         order: Optional[dict[str, Any]] = None,
+                         commit_meta: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """关卡过关落盘综合稿后更新 ``section_state.json``。
+
+    - 增量夜：以 ``changes.json`` 的 add/modify/restore/demote 条目为实质变化。
+    - 深梦整份提交：仅以 ``commit_meta.json`` 显式标注的 ``substantive_changes`` 为实质变化；
+      未标注的纯润色/排版改动不计入变化条目；若已有基线且整稿哈希变化面大却无标注，
+      返回 ``large_unannotated=True`` 供关卡在当晚日记留一行提示（不拦提交）。
+    """
+    state = load_section_state(home)
+    prev_entries: dict[str, Any] = dict(state.get("entries") or {})
+    items = _synth_entry_items(syn_text)
+    live_names = {item["name"] for item in items}
+
+    hash_changed_count = 0
+    for item in items:
+        old = prev_entries.get(item["name"])
+        new_hash = _entry_content_hash(item["body"])
+        if not isinstance(old, dict) or old.get("hash") != new_hash:
+            hash_changed_count += 1
+
+    substantive: list[str] = []
+    large_unannotated = False
+    if incremental and isinstance(order, dict):
+        seen: set[str] = set()
+        for op in order.get("ops") or []:
+            if not isinstance(op, dict):
+                continue
+            if op.get("op") in ("add", "modify", "restore", "demote"):
+                nm = _entry_base_name(str(op.get("name") or "").strip())
+                if nm and nm in live_names and nm not in seen:
+                    seen.add(nm)
+                    substantive.append(nm)
+    else:
+        raw_list = (commit_meta.get("substantive_changes")
+                    if isinstance(commit_meta, dict) else None)
+        if isinstance(raw_list, list) and raw_list:
+            seen_full: set[str] = set()
+            for raw_name in raw_list:
+                nm = _entry_base_name(str(raw_name or "").strip())
+                if nm and nm in live_names and nm not in seen_full:
+                    seen_full.add(nm)
+                    substantive.append(nm)
+        elif prev_entries and items:
+            ratio = hash_changed_count / max(1, len(items))
+            if hash_changed_count >= 3 or ratio >= 0.3:
+                large_unannotated = True
+
+    substantive_set = set(substantive)
+    new_entries: dict[str, Any] = {}
+    for item in items:
+        nm = item["name"]
+        sec = item["section"]
+        old = prev_entries.get(nm) if isinstance(prev_entries.get(nm), dict) else {}
+        last_changed = date if nm in substantive_set else str(old.get("last_changed") or "")
+        new_entries[nm] = {
+            "section": sec,
+            "path": f"{sec} > {nm}" if sec else nm,
+            "hash": _entry_content_hash(item["body"]),
+            "last_changed": last_changed,
+            "last_seen": date,
+        }
+
+    nights = [
+        n for n in (state.get("nights") or [])
+        if isinstance(n, dict) and str(n.get("date") or "") != date
+    ]
+    nights.append({"date": date, "changed": substantive})
+    nights.sort(key=lambda n: str(n.get("date") or ""))
+    # 保留最近 30 晚历史，够用且不无限增长
+    nights = nights[-30:]
+
+    new_state = {"version": 1, "entries": new_entries, "nights": nights}
+    saved = save_section_state(home, new_state)
+    return {
+        "saved": saved,
+        "substantive": substantive,
+        "hash_changed_count": hash_changed_count,
+        "large_unannotated": large_unannotated,
+    }
+
+
+def recent_substantive_changes(home: Path | str, *,
+                               nights: int = RECENT_CHANGES_NIGHTS) -> list[dict[str, Any]]:
+    """返回最近 ``nights`` 晚（按日期倒序：最新在前）的实质变化清单 ``[{date, changed}]``。"""
+    state = load_section_state(home)
+    rows = [
+        {"date": str(n.get("date") or ""), "changed": [str(x) for x in (n.get("changed") or []) if str(x)]}
+        for n in (state.get("nights") or [])
+        if isinstance(n, dict) and str(n.get("date") or "")
+    ]
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    return rows[: max(1, int(nights))]
 
 
 def _dream_prep(home: Path, date: str,
@@ -1250,6 +1386,25 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
     # -- 校验 4：repair 只含合法迁移 ------------------------------------------
     errors.extend(_check_repair(home, date, repair_path, dreams_dir))
 
+    # -- 校验可选 commit_meta.json（深梦实质变更标注）--------------------------
+    commit_meta_path = staging / COMMIT_META_FILENAME
+    commit_meta: Optional[dict[str, Any]] = None
+    if commit_meta_path.is_file():
+        try:
+            loaded_meta = json.loads(commit_meta_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            errors.append(f"{COMMIT_META_FILENAME} 无法解析为合法 JSON: {exc}")
+            loaded_meta = None
+        if loaded_meta is not None:
+            if not isinstance(loaded_meta, dict):
+                errors.append(f"{COMMIT_META_FILENAME} 须是 JSON 对象")
+            else:
+                sc = loaded_meta.get("substantive_changes")
+                if sc is not None and (not isinstance(sc, list) or not all(isinstance(x, str) for x in sc)):
+                    errors.append(f"{COMMIT_META_FILENAME} 的 substantive_changes 须是字符串列表")
+                else:
+                    commit_meta = loaded_meta
+
     if errors:
         return _commit_fail(home, date, errors, incremental=incremental)
 
@@ -1289,6 +1444,30 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
         reconcile_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(reconcile_path), str(reconcile_target))
         moved.append(str(reconcile_target))
+
+    # -- 更新 section_state.json（实质变化条目状态）----------------------------
+    final_syn_path = dreams_dir / SYNTHESIS_FILENAME
+    if final_syn_path.is_file() and (incremental or level != LEVEL_MAINTENANCE):
+        final_syn_text = final_syn_path.read_text(encoding="utf-8", errors="replace")
+        sec_info = update_section_state(
+            home, final_syn_text, date,
+            incremental=incremental, order=order, commit_meta=commit_meta,
+        )
+        if sec_info.get("large_unannotated"):
+            diary_dst = dreams_dir / f"{date}.md"
+            if diary_dst.is_file():
+                notice = (
+                    f"\n> [关卡提示] 本次整份提交哈希变化 {sec_info['hash_changed_count']} 条"
+                    "但未附 commit_meta.json 实质变更标注，已仅更新基线、不计入变化条目递送。\n"
+                )
+                with diary_dst.open("a", encoding="utf-8") as fh:
+                    fh.write(notice)
+    if commit_meta_path.is_file():
+        try:
+            commit_meta_path.unlink()
+        except OSError:
+            pass
+
     _log(home, f"commit date={date} mode={'increment' if incremental else 'full'} moved={moved}")
     consolidated = _mark_consolidated(home, date)  # 收口标记只在搬家成功后落
     if incremental:
