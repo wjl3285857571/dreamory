@@ -15,7 +15,7 @@
 
 安装 `dreamory` 后，直接把下面这段话发给你正在使用的 Agent（替换 `<YOUR_DREAMING_HOME>` 为独立数据目录，如 `~/.my-agent/dreamory`）：
 
-> 请先阅读 `docs/HOOK_SELF_ADAPT.md`，然后按指南把你自身的生命周期 Hook 桥接到 `dreamory-hooks deliver` 和 `dreamory-hooks capture`（数据目录用 `<YOUR_DREAMING_HOME>`），同时把 `dreamory-mcp --home <YOUR_DREAMING_HOME>` 配进你的 MCP 配置。修改已有配置前先备份、只追加不覆盖原有钩子，完成后跑完指南里的三项自检并汇报结果。
+> 请先阅读 `docs/HOOK_SELF_ADAPT.md`，然后按指南把你自身的生命周期 Hook 桥接到 `dreamory-hooks deliver` 和 `dreamory-hooks capture`（数据目录用 `<YOUR_DREAMING_HOME>`），把 `dreamory-mcp --home <YOUR_DREAMING_HOME>` 配进你的 MCP 配置，把第 5 节的 5 行记事规矩贴进宿主全局规则，并按第 6 节配好默认每日 `03:30` 定时做梦与漏梦后台静默补跑。修改已有配置前先备份、只追加不覆盖原有钩子，完成后跑完指南里的三项自检并汇报结果。
 
 ---
 
@@ -123,3 +123,44 @@ Agent 完成接入后，**新开一个对话**（让宿主加载新的 MCP 与 H
 - decision：已拍板的决定或方案变更；
 - fix：刚修完的问题或排障结论。
 ```
+
+---
+
+## 六、夜间定时做梦与漏梦自动补跑（默认 `03:30`）
+
+`dreamory` 默认配置（`dreaming/config.json`）约定：
+- `dream_schedule_time: "03:30"` —— 单机默认每日凌晨 **03:30** 执行夜间做梦；
+- `catchup_mode: "background"` —— 错过定时窗口（如关机或休眠）时，采用**后台静默补跑**，绝不阻塞前台对话。
+
+### 1. 定时触发（优先使用支持休眠补触发的系统调度器）
+
+- **macOS（推荐 `launchd`）**：创建 `~/Library/LaunchAgents/dev.dreamory.nightly.plist`，设 `StartCalendarInterval` 为 `Hour=3, Minute=30`。macOS 会在合盖休眠醒来后自动补触发错过的 `03:30` 任务一次：
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+    <key>Label</key><string>dev.dreamory.nightly</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/bin/sh</string>
+      <string>-c</string>
+      <string><YOUR_DREAM_RUNNER_CMD> --home <YOUR_DREAMING_HOME></string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+    <key>StandardOutPath</key><string><YOUR_DREAMING_HOME>/dreaming/nightly.log</string>
+    <key>StandardErrorPath</key><string><YOUR_DREAMING_HOME>/dreaming/nightly.err</string>
+  </dict>
+  </plist>
+  ```
+- **Linux（推荐 `systemd --user` timer）**：设 `OnCalendar=*-*-* 03:30:00` 与 `Persistent=true`（开机自动补跑）；若用传统 `crontab`，可写 `30 3 * * * <YOUR_DREAM_RUNNER_CMD> --home <YOUR_DREAMING_HOME>`。
+
+### 2. 彻底关机后的漏梦后台静默补跑（方式 A）
+
+如果设备在 `03:30` 处于彻底关机状态，系统调度器可能未触发，下次打开 Agent 时 `core.dream.missed_dream_dates(home)` 会返回近 7 天未完成做梦的日期。推荐在桥接脚本的递送钩子中增加轻量后台补跑：
+
+1. 检查 `missed_dream_dates(home)`；为空直接跳过（零开销）。
+2. 尝试以非阻塞方式获取文件锁 `<YOUR_DREAMING_HOME>/dreaming/catchup.lock`（拿不到锁说明后台已在补跑，直接跳过）。
+3. 以脱离进程（`start_new_session=True` / `nohup ... &`）在后台拉起 `<YOUR_DREAM_RUNNER_CMD>`，按日期顺序补跑漏掉的梦，日志写到 `<YOUR_DREAMING_HOME>/dreaming/catchup.log`。
+4. 主钩子进程立刻返回 `0`，**绝不阻塞当前对话**；补跑落盘后，下一轮递送自动带上更新后的综合稿。

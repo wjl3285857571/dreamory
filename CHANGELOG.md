@@ -3,6 +3,24 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] - 2026-12-07
+
+### 变更
+
+- **理解层节标题专业化与中性双语规范**：将 `SYNTHESIS.md` 提示词模板中的五节标题统一为更专业、
+  性别中性的公开表达（`〇、核心概览` / `一、用户画像` / `二、协作准则` / `三、反思与改进` /
+  `四、待决与规划` / `附、参考索引`，英文对应 `0. Overview` / `1. User Profile` /
+  `2. Collaboration Guidelines` / `3. Lessons & Fixes` / `4. Open Items & Roadmap` /
+  `Appendix: Pointers`），兼容平滑读取旧标题稿件。
+
+### 新增
+
+- **默认夜间定时与漏梦后台静默补跑方案**：`core/config.py` 默认配置新增
+  `dream_schedule_time = "03:30"` 与 `catchup_mode = "background"`；`docs/HOOK_SELF_ADAPT.md` 与
+  中英文 README 补齐单机默认每日 `03:30`（macOS `launchd` / Linux `systemd`）与关机漏梦后台静默补跑（文件锁防重、不阻塞对话）指南。
+- **补全 `dreamory-hooks capture` 裸数组单测**：在 `tests/test_hooks_primitives.py` 补全第三种输入形状
+  （顶层纯数组 `[{"user": ..., "assistant": ...}]`）及去重契约测试。
+
 ## [0.3.0] - 2026-12-06
 
 ### 新增

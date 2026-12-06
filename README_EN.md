@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-389%20passed-brightgreen.svg" alt="Tests: 389 passed" />
-    <img src="https://img.shields.io/badge/version-0.3.0-orange.svg" alt="Version: 0.3.0" />
+    <img src="https://img.shields.io/badge/tests-391%20passed-brightgreen.svg" alt="Tests: 391 passed" />
+    <img src="https://img.shields.io/badge/version-0.3.1-orange.svg" alt="Version: 0.3.1" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -53,7 +53,7 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 
 - **Raw layer**: at the end of every turn, the complete turn (user + assistant) is appended verbatim to that session's raw record (append-only JSONL) — append-only, read-only, never modified, never truncated. It is the single source of truth that awake search and nightly dreaming both draw from.
 - **Journal layer**: one shared operational log for the whole machine. The awake agent jots facts, decisions and fixes as entries (`fact` / `decision` / `fix`); every session keeps its own read watermark, so delivery brings only the entries it hasn't seen. Sessions on the same machine stay in sync in real time, without stuffing the whole log into every session.
-- **Synthesis layer**: the synthesis is the consolidated understanding produced at night, kept lean by a hard cap (48 KB) with an index-style opening. It is the only consolidated product loaded into a new session — together with the journal increment, a new session wakes up carrying consolidated understanding plus the latest developments, not raw transcripts. Its sibling products, the diary (what happened that day) and the repair ledger (state transitions of open fixes), are read on demand, never loaded wholesale.
+- **Synthesis layer**: the synthesis is the consolidated understanding produced at night, kept lean by a hard cap (48 KB) with an index-style opening and five structured sections (`0. Overview` / `1. User Profile` / `2. Collaboration Guidelines` / `3. Lessons & Fixes` / `4. Open Items & Roadmap` + `Appendix: Pointers`; hosts without native memory run in `synthesis_mode = full` and append a retire-exempt `## 事实区` facts section). It is the only consolidated product loaded into a new session — together with the journal increment, a new session wakes up carrying consolidated understanding plus the latest developments, not raw transcripts. Its sibling products, the diary (what happened that day) and the repair ledger (state transitions of open fixes), are read on demand, never loaded wholesale.
 - **Dream layer**: a night runs in three stages, with deterministic code guarding both ends. Prep: `dream_prep` merges and dedupes the day's raw turns, computes memory strength, reconciles, and emits a material pack with a coverage manifest, grading tonight's depth (`full` / `light` / `maintenance`) by volume. Writing: the dream writes the diary, ledger and synthesis inside a staging area, whitelist paths only. Commit: `dream_commit` validates the whitelist, size caps, structure and the ledger state machine; the old synthesis is archived before the new one lands, and a failing dream is rejected whole. The dream holds nomination rights only — demotions, deletions and pins all pass the gate and the user's authority.
 
 This pipeline surfaces as the five core operations below; signatures, arguments, and return schemas live in [`docs/CORE_API.md`](docs/CORE_API.md).
@@ -68,7 +68,7 @@ This pipeline surfaces as the five core operations below; signatures, arguments,
 
 Both operations can happen in the same night in a fixed order: **restore first, retire second**. Both `RETIRED.md` and `retire_state.json` are runtime data and are excluded from wheel/sdist packages.
 
-> **Resilience & Model Auto-Adaptation**: nightly dreaming never hardcodes a specific model or provider — it inherits the host's default model and fallback chain automatically as host models evolve. If a night fails (e.g. quota exhaustion), `dreamory` surfaces missed dates from the last 7 days in awake delivery and the next prep pack so nothing is silently lost. For multi-machine setups, customize machine names via `machines` in `dreaming/config.json` (defaults to `["beta", "alpha"]`).
+> **Resilience, Default Schedule & Model Auto-Adaptation**: nightly dreaming never hardcodes a specific model or provider — it inherits the host's default model and fallback chain automatically as host models evolve. The default single-machine setup schedules nightly dreaming at **`03:30`** (`dream_schedule_time: "03:30"`) with **`background`** silent catch-up (`catchup_mode: "background"`, see [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)): if a night is missed due to sleep, shutdown, or quota exhaustion, `dreamory` surfaces missed dates from the last 7 days in awake delivery and the next prep pack and supports non-blocking background catch-up so nothing is silently lost. For multi-machine setups, customize machine names via `machines` in `dreaming/config.json` (defaults to `["beta", "alpha"]`).
 
 ## Which Tier?
 

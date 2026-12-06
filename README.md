@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-389%20passed-brightgreen.svg" alt="Tests: 389 passed" />
-    <img src="https://img.shields.io/badge/version-0.3.0-orange.svg" alt="Version: 0.3.0" />
+    <img src="https://img.shields.io/badge/tests-391%20passed-brightgreen.svg" alt="Tests: 391 passed" />
+    <img src="https://img.shields.io/badge/version-0.3.1-orange.svg" alt="Version: 0.3.1" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -53,7 +53,7 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 
 - **原文层**：每轮对话结束，完整一轮（用户 + 助手）逐字追加进该会话的原文记录（append-only jsonl）——只追加、只读、永不修改、永不截断。它是唯一事实源，醒时检索与夜间做梦都从这里取材。
 - **记事层**：一本全机共享的通气日志，醒着的 Agent 随手把事实、决定、修复记成条目（fact / decision / fix）；每个会话有自己的阅读水位，递送时只取它还没看过的增量。同一台机器上的多个会话因此能实时通气，又不必把整本日志塞进每一个会话。
-- **综合层**：综合稿是夜间整理出的整合理解，有硬顶（48K）逼它保持精炼，开头是索引式。它是唯一被装载进新会话的整合产物——配合记事增量，新会话醒来带走的是整理好的理解与最新动态，而不是原始流水。它的姊妹产物是日记（记当天发生了什么）与修复台账（记待修事项的状态流转），都按需查阅，不整本装载。
+- **综合层**：综合稿是夜间整理出的整合理解，有硬顶（48K）逼它保持精炼，文首带索引区，正文收成五个结构化编号节（`〇、核心概览` / `一、用户画像` / `二、协作准则` / `三、反思与改进` / `四、待决与规划` + `附、参考索引`；无原生记忆的宿主在 `synthesis_mode = full` 下自动追加豁免退休的 `## 事实区`）。它是唯一被装载进新会话的整合产物——配合记事增量，新会话醒来带走的是整理好的理解与最新动态，而不是原始流水。它的姊妹产物是日记（记当天发生了什么）与修复台账（记待修事项的状态流转），都按需查阅，不整本装载。
 - **做梦层**：一夜分三段，两头由确定性代码把关。备料：`dream_prep` 把当天原文合并、去重、算记忆强度、做对账，产出带覆盖清单的素材包，并按素材量定下今晚的深浅（full / light / maintenance）；动笔：梦只在暂存区、只沿白名单路径写日记、台账与综合稿；提交：`dream_commit` 校验白名单、大小硬顶、结构与台账状态机，旧综合稿先归档再落新版，不合格整场驳回。梦对正式记忆只有提名权——降权、删除、钉住，都要过关卡与使用者这一关。
 
 这条流水线对外就是下文的五个核心调用，签名、参数与返回值见 [`docs/CORE_API.md`](docs/CORE_API.md)。
@@ -76,9 +76,8 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 退休不是删除——条目仍在 `RETIRED.md` 里可查、可搬回，冷库与旁路状态
 （`dreams/retire_state.json`）都属运行期数据，不进 wheel / sdist。
 
-> **韧性与模型适配**：夜间做梦不硬编码任何具体模型或供应商，默认继承宿主当前默认模型与宿主级
-> Fallback 降级链（随宿主配置更新自动适配）；若某晚因模型额度或故障未完成做梦，醒时递送与
-> 下一晚备料包会自动提示近 7 天漏梦日期，可按日期补跑，不会静默丢失。多机场景可在
+> **韧性、默认定时与模型适配**：夜间做梦不硬编码任何具体模型或供应商，默认继承宿主当前默认模型与宿主级
+> Fallback 降级链（随宿主配置更新自动适配）。单机默认方案约定每日 **`03:30`** 定时做梦（`dream_schedule_time: "03:30"`）+ **`background`** 漏梦后台静默补跑（`catchup_mode: "background"`，详见 [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)）：睡眠唤醒或彻底关机错过窗口后，醒时递送与下一晚备料包会自动提示近 7 天漏梦日期并支持后台静默补跑，不会静默丢失。多机场景可在
 > `dreaming/config.json` 中通过 `machines` 自定义机器名（默认 `["beta", "alpha"]`）。
 
 ## 三档怎么选

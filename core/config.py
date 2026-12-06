@@ -43,6 +43,9 @@ HOST_USER_RELPATH = "memories/USER.md"
 SYNTHESIS_MODE_UNDERSTANDING = "understanding"
 SYNTHESIS_MODE_FULL = "full"
 DEFAULT_SYNTHESIS_MODE = SYNTHESIS_MODE_UNDERSTANDING
+# 夜间默认做梦时间与漏梦补跑策略（单机推荐方案：03:30 定时 + 唤醒/下次启动后台静默补跑）
+DEFAULT_DREAM_SCHEDULE_TIME = "03:30"
+DEFAULT_CATCHUP_MODE = "background"
 
 
 def hermes_home() -> Path:
@@ -76,6 +79,8 @@ def default_config(home: Path | None = None) -> dict:
         "host_memory_file": str((home or hermes_home()) / HOST_MEMORY_RELPATH),
         "host_user_file": str((home or hermes_home()) / HOST_USER_RELPATH),
         "synthesis_mode": DEFAULT_SYNTHESIS_MODE,
+        "dream_schedule_time": DEFAULT_DREAM_SCHEDULE_TIME,
+        "catchup_mode": DEFAULT_CATCHUP_MODE,
     }
 
 

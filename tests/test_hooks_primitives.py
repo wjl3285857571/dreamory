@@ -103,10 +103,65 @@ def test_capture_deduplicates_and_accepts_three_shapes(tmp_path):
     assert rc5 == 0 and json.loads(out5) == {"captured": 0}
 
 
+def test_capture_accepts_bare_array(tmp_path):
+    home = tmp_path / "home"
+    bare_turns = [
+        {"user": "裸数组第一问", "assistant": "裸数组第一答"},
+        {"user": "裸数组第二问", "assistant": "裸数组第二答"},
+    ]
+    rc1, out1 = _run_cli(
+        ["capture", "--home", str(home), "--session-id", "s-bare", "--json"],
+        json.dumps(bare_turns, ensure_ascii=False),
+    )
+    assert rc1 == 0
+    assert json.loads(out1) == {"captured": 2}
+
+    # 重复提交相同裸数组 → 去重，新增 0 轮
+    rc2, out2 = _run_cli(
+        ["capture", "--home", str(home), "--session-id", "s-bare", "--json"],
+        json.dumps(bare_turns, ensure_ascii=False),
+    )
+    assert rc2 == 0
+    assert json.loads(out2) == {"captured": 0}
+
+    raw_file = home / "dreaming" / "raw" / (storage.safe_stem("s-bare") + storage.FILENAME_SUFFIX)
+    rows = [json.loads(ln) for ln in raw_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len([r for r in rows if r.get("type") == "turn"]) == 2
+
+
+def test_default_schedule_and_professional_headings(tmp_path):
+    from core import config
+
+    cfg = config.default_config(tmp_path / "home")
+    assert cfg["dream_schedule_time"] == "03:30"
+    assert cfg["catchup_mode"] == "background"
+
+    expected_headings = (
+        "## 〇、核心概览",
+        "## 一、用户画像",
+        "## 二、协作准则",
+        "## 三、反思与改进",
+        "## 四、待决与规划",
+        "## 附、参考索引",
+    )
+    for rel in (
+        "core/dream_prompt.md",
+        "core/dream_prompt_consolidate.md",
+        "plugin/dream_prompt.md",
+        "plugin/dream_prompt_consolidate.md",
+    ):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for heading in expected_headings:
+            assert heading in text, f"{rel} missing {heading}"
+        for legacy in ("## 一、他是谁", "## 二、怎么对他", "## 三、我的毛病", "## 四、悬着的事"):
+            assert legacy not in text, f"{rel} still contains legacy {legacy}"
+
+
 def test_self_adapt_guide_exists_and_sanitized():
     guide = REPO_ROOT / "docs" / "HOOK_SELF_ADAPT.md"
     assert guide.is_file(), "docs/HOOK_SELF_ADAPT.md 缺失"
     text = guide.read_text(encoding="utf-8")
     assert "dreamory-hooks deliver" in text
     assert "dreamory-hooks capture" in text
+    assert "03:30" in text
     assert "/Users/" not in text and "/home/" not in text
