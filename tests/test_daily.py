@@ -197,3 +197,21 @@ def test_all_three_delivery_surfaces_include_daily_section(tmp_path, monkeypatch
     # 3) Hooks deliver 原语
     hooks_out = hooks_deliver("hooks-reader", home)
     assert DAILY_HEADER in hooks_out and "下午完成了单元测试重构" in hooks_out
+
+
+def test_three_guidance_surfaces_share_recording_rules():
+    from adapters.native import PROMPT_BLOCK
+    from core.journal import RECORDING_RULES
+
+    srv = DreamingMCPServer(REPO_ROOT / ".tmp-unused")
+    mcp_desc = srv._tools["dreaming_record"]["description"]
+    guide_text = (REPO_ROOT / "docs" / "HOOK_SELF_ADAPT.md").read_text(encoding="utf-8")
+
+    for surface_name, text in (
+        ("native PROMPT_BLOCK", PROMPT_BLOCK),
+        ("MCP dreaming_record", mcp_desc),
+        ("docs/HOOK_SELF_ADAPT.md", guide_text),
+    ):
+        assert RECORDING_RULES in text, f"{surface_name} 缺少统一的记事触发规则"
+        assert "daily" in text and "过期不沉淀" in text, surface_name
+        assert "fact" in text and "decision" in text and "fix" in text, surface_name

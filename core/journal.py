@@ -53,13 +53,19 @@ DAILY_SOURCES = ((JOURNAL_FILENAME, "daily_offset"), (PEER_JOURNAL_FILENAME, "da
 TOOL_NAME = "dreaming_record"
 ENTRY_TYPES = ("daily", "fact", "decision", "fix", "session_end")
 
+# 记事触发规则（原生 PROMPT_BLOCK / MCP dreaming_record / HOOK_SELF_ADAPT.md 三处同源）
+RECORDING_RULES = (
+    "何时调用 dreaming_record（一句话记清，绝不记录任何凭证、密钥、密码、token、cookie 或个人信息）：\n"
+    "- daily：生活与工作动态（去了哪、做了什么、哪个项目刚有进展），供近一日跨会话通气，过期不沉淀；\n"
+    "- fact：跨会话需共享的新事实（端口、路径、环境或状态变更）；\n"
+    "- decision：已拍板的决定或方案变更；\n"
+    "- fix：刚修完的问题或排障结论。"
+)
+
 # Red-line description. Keep this constraint intact so credentials never enter the journal.
 TOOL_DESCRIPTION = (
-    "记录一条跨会话动态或操作事实，让别的会话下一轮就能知道。"
-    "daily=生活与工作动态（去了哪、做了什么、哪个项目刚有进展，过期不沉淀）；"
-    "fact=操作事实 / decision=决定 / fix=修复。"
-    "绝不记录任何凭证、密钥、密码、token、cookie 或个人信息。"
-    "一句话说清即可。"
+    "记录一条跨会话动态或操作事实，让别的会话下一轮就能知道。\n"
+    + RECORDING_RULES
 )
 
 TOOL_SCHEMA: dict[str, Any] = {

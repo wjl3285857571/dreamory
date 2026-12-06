@@ -31,8 +31,9 @@ from core import config, delivery, journal, search, storage, strength
 PROMPT_BLOCK = (
     "## 记忆（dreamory）\n"
     "- 综合（对用户的理解）：<HERMES_HOME>/dreams/SYNTHESIS.md —— 需要判断用户偏好与背景时读\n"
-    "- 通气日志（跨会话事实）：<HERMES_HOME>/dreaming/journal.jsonl —— 需要知道别的会话发生了什么时读\n"
-    "- 回答前先查记忆再行动。"
+    "- 通气日志（跨会话动态与事实）：<HERMES_HOME>/dreaming/journal.jsonl —— 需要知道别的会话发生了什么时读\n"
+    "- 回答前先查记忆再行动。\n"
+    + journal.RECORDING_RULES
 )
 
 
