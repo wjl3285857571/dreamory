@@ -1,5 +1,5 @@
 name: dreamory
-version: 0.3.0
+version: 0.3.1
 description: "dreamory memory provider — 存原文 / 记事 / 逐轮递送 / 检索 / 每夜做梦（Hermes MemoryProvider 原生档）"
 kind: exclusive
 requires_hermes: ">=0.21"

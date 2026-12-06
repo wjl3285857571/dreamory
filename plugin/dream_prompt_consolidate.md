@@ -92,7 +92,7 @@ cp <dreams>/SYNTHESIS.md <dreams>/archive/SYNTHESIS-<旧版头部日期>.md
 
 ```json
 {"op":"restore","name":"...","reason":"命中 2 词：编造、自传；跨 2 会话","source":"dreaming/dream_input/{{DATE}}-consolidate.md#退休库命中"}
-{"op":"retire","section":"一、他是谁","name":"...","reason":"连续 26 晚零命中","source":"dreaming/dream_input/{{DATE}}-consolidate.md#退休候选"}
+{"op":"retire","section":"一、用户画像","name":"...","reason":"连续 26 晚零命中","source":"dreaming/dream_input/{{DATE}}-consolidate.md#退休候选"}
 ```
 
 必填字段：`restore` = `name` / `reason` / `source`（`section` 由代码从 `RETIRED.md` 元信息取，
@@ -122,34 +122,36 @@ cp <dreams>/SYNTHESIS.md <dreams>/archive/SYNTHESIS-<旧版头部日期>.md
 > （原有头部信息保留）
 
 ## 索引
-- **<条目名>** — 一、他是谁｜<一句话结论，≤60 字>
+- **<条目名>** — 一、用户画像｜<一句话结论，≤60 字>
 - ...
 
 ---
 
-## 〇、总纲
+## 〇、核心概览
 ### 0. 一句话主结论
 **一句话加粗主结论。** 至多两三句理由。（据 {{DATE}}）
 
-## 一、他是谁
+## 一、用户画像
 ### 1. <条目名>
 **一句加粗结论打头。** 至多两三句理由。（据 {{DATE}}）
 
-## 二、怎么对他
+## 二、协作准则
 ### 2. <条目名>（红线同节标醒目，如 ⚠️ 红线）
 **一句加粗结论打头。** 至多两三句理由。（据 {{DATE}}）
 
-## 三、我的毛病
+## 三、反思与改进
 ### 3. <条目名>（犯错的账与根因同节）
 **一句加粗结论打头。** 至多两三句理由。（据 repair#N）
 
-## 四、悬着的事
+## 四、待决与规划
 ### 4. <条目名>（未结事项与长期规划；由梦每晚据记事与原文维护，不另造追踪器）
 **一句加粗结论打头。** 至多两三句理由。（据 {{DATE}}）
 
-## 附、去哪查
+## 附、参考索引
 （指针表，不占编号）
 ```
+
+> 英文环境（`language = en`）对应节标题：`0. Overview` / `1. User Profile` / `2. Collaboration Guidelines` / `3. Lessons & Fixes` / `4. Open Items & Roadmap` / `Appendix: Pointers`。老稿若仍为旧节标题，兼容读取、逐步平滑迁移即可。
 
 - **写法纪律（硬要求）**：
   1. **条目形态**：每条以**一句加粗结论打头** + 至多两三句理由 + 尾部短出处编号，不再在正文铺大表格。
