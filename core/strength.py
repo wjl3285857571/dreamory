@@ -464,7 +464,7 @@ def promotion_candidates(home: Path | str,
     data = ledger.load()
     groups: dict[str, dict[str, Any]] = {}
     for obj in _journal_objects(home):
-        if obj.get("type") == "session_end":
+        if obj.get("type") in ("session_end", "daily"):
             continue
         text = _fact_text(obj.get("text"))
         if not text:

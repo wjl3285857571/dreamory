@@ -46,12 +46,13 @@ FORMAT_VERSION = 1
 DEFAULT_JOURNAL_MAX_CHARS = 4000
 
 TOOL_NAME = "dreaming_record"
-ENTRY_TYPES = ("fact", "decision", "fix", "session_end")
+ENTRY_TYPES = ("daily", "fact", "decision", "fix", "session_end")
 
 # Red-line description. Keep this constraint intact so credentials never enter the journal.
 TOOL_DESCRIPTION = (
-    "记录一条跨会话的操作事实，让别的会话下一轮就能知道。"
-    "只记操作事实（登录已解决、端口已改、决定已下、文件已迁这类）。"
+    "记录一条跨会话动态或操作事实，让别的会话下一轮就能知道。"
+    "daily=生活与工作动态（去了哪、做了什么、哪个项目刚有进展，过期不沉淀）；"
+    "fact=操作事实 / decision=决定 / fix=修复。"
     "绝不记录任何凭证、密钥、密码、token、cookie 或个人信息。"
     "一句话说清即可。"
 )
@@ -65,7 +66,7 @@ TOOL_SCHEMA: dict[str, Any] = {
             "type": {
                 "type": "string",
                 "enum": list(ENTRY_TYPES),
-                "description": "条目类型：fact=事实 / decision=决定 / fix=修复 / session_end=会话收尾",
+                "description": "条目类型：daily=生活与工作动态（过期不沉淀） / fact=事实 / decision=决定 / fix=修复 / session_end=会话收尾",
             },
             "text": {
                 "type": "string",

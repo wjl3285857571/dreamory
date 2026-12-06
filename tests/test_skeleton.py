@@ -113,7 +113,7 @@ def test_tool_schemas_dreaming_record(provider):
     props = schema["parameters"]["properties"]
     assert set(props) == {"type", "text"}
     assert set(schema["parameters"]["required"]) == {"type", "text"}
-    assert set(props["type"]["enum"]) == {"fact", "decision", "fix", "session_end"}
+    assert set(props["type"]["enum"]) == {"daily", "fact", "decision", "fix", "session_end"}
 
 
 # 9. pre_compress_checkpoint_api_version == 2

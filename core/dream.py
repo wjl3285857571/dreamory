@@ -670,6 +670,9 @@ def _dream_prep(home: Path, date: str,
     # -- 漏梦检测（近 7 天有 raw 原文但无对应日记的日期，排除本次正在跑的 date）---
     missed_dates = [d for d in missed_dream_dates(home) if d != date]
 
+    # -- 当日 daily 动态条目（梦当晚参考用，过期不沉淀）------------------------
+    daily_entries = _daily_entries_for_date(home, date)
+
     # -- render the input package --------------------------------------------
     input_dir = dreaming_dir / DREAM_INPUT_DIRNAME
     input_dir.mkdir(parents=True, exist_ok=True)
@@ -680,7 +683,7 @@ def _dream_prep(home: Path, date: str,
                                       nominations, hl, th, promos, puc, pcd, pcs,
                                       level_info, reconcile_result,
                                       retired_hits, retire_candidates,
-                                      missed_dates),
+                                      missed_dates, daily_entries),
                        encoding="utf-8")
 
     # -- backfill session_end gaps (phase-4 leftover; idempotent) -------------
@@ -708,6 +711,7 @@ def _dream_prep(home: Path, date: str,
         "retired_hits": retired_hits,
         "retire_candidates": retire_candidates,
         "missed_dates": missed_dates,
+        "daily_entries": daily_entries,
         "level": level_info["level"],
         "level_reason": level_info["reason"],
         "lean_streak": level_info["lean_streak"],
@@ -791,6 +795,38 @@ def _reconcile_material(home: Path, date: str, cfg: dict[str, Any],
     }
 
 
+def _daily_entries_for_date(home: Path, date: str) -> list[dict[str, Any]]:
+    """读取本机与 peer journal 中落在 ``date`` 当天的 ``daily`` 条目（按 ts 升序）。"""
+    j = Journal(home)
+    items: list[dict[str, Any]] = []
+    for filename in ("journal.jsonl", PEER_JOURNAL_FILENAME):
+        for _i, entry in j.read_entries(filename):
+            if entry.get("type") != "daily":
+                continue
+            if _local_date(str(entry.get("ts") or "")) != date:
+                continue
+            items.append(entry)
+    items.sort(key=lambda e: str(e.get("ts") or ""))
+    return items
+
+
+def _render_daily_section(daily_entries: Optional[list[dict[str, Any]]]) -> list[str]:
+    """当日 daily 动态参考节（无条目时返回空，不改变现有包结构）。"""
+    if not daily_entries:
+        return []
+    lines: list[str] = [
+        "",
+        "## 当日动态（daily）",
+        "",
+        "> 当日生活与工作动态（仅作当晚做梦参考，过期不沉淀进长期综合稿）。",
+        "",
+    ]
+    for e in daily_entries:
+        lines.append(f"- [{display_ts(e.get('ts'))}] daily: {e.get('text', '')}")
+    lines.append("")
+    return lines
+
+
 def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
                   total_turns: int, total_chars: int, dup: int,
                   kept: list[dict[str, Any]], kept_chars: int,
@@ -802,7 +838,8 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
                   reconcile_result: Optional[dict[str, Any]] = None,
                   retired_hits: Optional[list[dict[str, Any]]] = None,
                   retire_candidates: Optional[list[dict[str, Any]]] = None,
-                  missed_dates: Optional[list[str]] = None) -> str:
+                  missed_dates: Optional[list[str]] = None,
+                  daily_entries: Optional[list[dict[str, Any]]] = None) -> str:
     lines: list[str] = [
         f"# {date} 备料包（dream input）",
         "",
@@ -852,6 +889,7 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
         lines += _render_promotion_section(promos, puc, pcd, pcs)
         lines += _render_retire_sections(retired_hits, retire_candidates)
         lines += _render_reconcile_section(reconcile_result)
+        lines += _render_daily_section(daily_entries)
         return "\n".join(lines)
     for idx, t in enumerate(kept, start=1):
         short = _short_sid(t["sid"])
@@ -870,6 +908,7 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
     lines += _render_promotion_section(promos, puc, pcd, pcs)
     lines += _render_retire_sections(retired_hits, retire_candidates)
     lines += _render_reconcile_section(reconcile_result)
+    lines += _render_daily_section(daily_entries)
     return "\n".join(lines)
 
 
