@@ -3,6 +3,20 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.3] - 2026-12-06
+
+### 新增
+
+- **记事本新增 `daily` 条目类型**：与 `fact / decision / fix` 并列，专门记录生活与工作动态
+  （过期不沉淀进综合稿，不参与晋升提名）；`dream_prep` 备料包自动附带当日 `daily` 条目供
+  当晚做梦参考。
+- **开会话简报新增 `daily` 段（附加式）**：原生 `prefetch`、MCP `dreaming_get_delivery`、
+  Hooks `deliver` 三处统一走核心组装——递送最近 24 小时内的 `daily / fact / decision` 条目；
+  新会话拿全窗口，同会话内去重仅补发新条目，且与增量段严格去重；超 `daily_max_chars`
+  （默认 2000）时按最旧先丢并明示「还有 N 条更早的未显示」，无内容时整段不出现。
+- **记事生效引导三处同源**：统一维护 `RECORDING_RULES`，同步注入原生 `PROMPT_BLOCK`、
+  MCP `dreaming_record` 工具描述与 `docs/HOOK_SELF_ADAPT.md`（约 5 行宿主全局规则模板）。
+
 ## [0.2.2] - 2026-12-04
 
 ### 新增

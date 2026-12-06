@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dreamory"
-version = "0.2.2"
+version = "0.2.3"
 description = "dreaming 记忆提供方：宿主无关核心（core/）+ MCP / hooks 适配层（存原文 / 记事 / 取递送 / 检索 / 跑梦）"
 readme = "README.md"
 requires-python = ">=3.9"
