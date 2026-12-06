@@ -43,22 +43,13 @@ def resolve_home(cli_home: Optional[str]) -> Path:
 # SessionStart：开场递送
 # ---------------------------------------------------------------------------
 def session_start(hook_input: dict[str, Any], home: Path | str) -> str:
-    """开场递送：SYNTHESIS 综合稿（按 on_change 策略）+ 跨会话通气日志增量。"""
+    """开场递送：统一五段简报（索引 / 近期变化 / DREAM / daily / 记事增量）。"""
     home = Path(home)
     sid = str(hook_input.get("session_id") or "")
     cfg, err = config.load_config(home)
     if err:
         cfg = {}
-    parts: list[str] = []
-    d = delivery.SynthesisDelivery(home)
-    synth = d.prefetch("", session_id=sid, config=cfg)
-    if synth:
-        parts.append(synth)
-        strength.StrengthLedger(home).record_synth_delivery()  # SYNTHESIS 递送记「被用」
-    jdeliv = journal.Journal(home).deliver(sid, cfg)
-    if jdeliv:
-        parts.append(jdeliv)
-    return "\n\n".join(p for p in parts if p)
+    return delivery.assemble_delivery(home, sid, cfg)
 
 
 # ---------------------------------------------------------------------------

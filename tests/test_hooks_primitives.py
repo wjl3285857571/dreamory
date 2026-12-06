@@ -42,7 +42,7 @@ def test_deliver_empty_and_with_synthesis_json_and_plain(tmp_path):
 
     rc1, out1 = _run_cli(["deliver", "--home", str(home), "--session-id", "s1"])
     assert rc1 == 0
-    assert "正文。" in out1
+    assert "## 索引" in out1 and "条一" in out1
 
     rc2, out2 = _run_cli(["deliver", "--home", str(home), "--session-id", "s1", "--json"])
     assert rc2 == 0

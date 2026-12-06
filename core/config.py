@@ -19,8 +19,9 @@ DEFAULT_LANGUAGE = "zh"
 # 多机协同：收口认的机器名（章节文件名 `<date>-<机名>.md` 与首行标题都用它）。
 # 默认 beta / alpha 是产品默认；用户自己的多机名称（如 laptop / server）写进配置键 `machines`。
 DEFAULT_MACHINES = ["beta", "alpha"]
-DEFAULT_PREFETCH_STRATEGY = "on_change"
+DEFAULT_PREFETCH_STRATEGY = "index_plus_changes"
 DEFAULT_MAX_PREFETCH_CHARS = 40000
+DEFAULT_CHANGES_MAX_CHARS = 3000
 DEFAULT_JOURNAL_MAX_CHARS = 4000
 DEFAULT_DAILY_MAX_CHARS = 2000
 # 强度账（旁路 strength.json）衰减半衰期 / 降权提名阈值 / 红线词表（默认空）
@@ -56,6 +57,7 @@ def default_config(home: Path | None = None) -> dict:
         "machines": list(DEFAULT_MACHINES),
         "prefetch_strategy": DEFAULT_PREFETCH_STRATEGY,
         "max_prefetch_chars": DEFAULT_MAX_PREFETCH_CHARS,
+        "changes_max_chars": DEFAULT_CHANGES_MAX_CHARS,
         "journal_max_chars": DEFAULT_JOURNAL_MAX_CHARS,
         "daily_max_chars": DEFAULT_DAILY_MAX_CHARS,
         "strength_half_life_days": DEFAULT_STRENGTH_HALF_LIFE_DAYS,

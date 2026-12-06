@@ -104,6 +104,8 @@ def test_oversize_truncated_with_marker(home):
     big = "字" * 50000
     limit = 40000
     cfg = config.default_config(home)
+    cfg["prefetch_strategy"] = "every_turn"
+    config.write_config(cfg, home)
     ws = home / "dreams"
     ws.mkdir(parents=True)
     (ws / "SYNTHESIS.md").write_text(big, encoding="utf-8")
@@ -153,7 +155,7 @@ def test_state_survives_new_instance(home):
     # 状态文件格式符合任务书
     state = _state(home)
     rec = state["sess-9"]
-    assert set(rec) == {"date", "hash", "sent_at"}
+    assert {"date", "hash", "sent_at"} <= set(rec)
     assert len(rec["hash"]) == 16
     assert rec["date"] == time.strftime("%Y-%m-%d")
     assert "T" in rec["sent_at"]
@@ -174,8 +176,9 @@ def test_old_config_backfilled_with_defaults(home):
                         encoding="utf-8")
     cfg, err = config.load_config(home)
     assert err == ""
-    assert cfg["prefetch_strategy"] == "on_change"
+    assert cfg["prefetch_strategy"] == "index_plus_changes"
     assert cfg["max_prefetch_chars"] == 40000
+    assert cfg["changes_max_chars"] == 3000
 
 
 # 附加：不同会话互不影响（各自首递）

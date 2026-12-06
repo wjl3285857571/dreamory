@@ -125,21 +125,21 @@ class DreamingMemoryProvider(MemoryProvider):
         return PROMPT_BLOCK
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """Per-turn delivery: SYNTHESIS (per the configured strategy) plus the
-        cross-session journal increment (independent of the SYNTHESIS decision,
-        watermark-based). Returns ``""`` only when BOTH are empty; all failures
-        are swallowed inside SynthesisDelivery/Journal."""
+        """Per-turn delivery: unified 5-section briefing (index / recent changes /
+        DREAM / daily / journal increment). Returns ``""`` when nothing changed."""
+        if self._delivery is None and self._journal is None:
+            return ""
         sid = session_id or self._session_id
-        parts: list[str] = []
-        if self._delivery is not None:
-            synth = self._delivery.prefetch(query, session_id=sid, config=self._config)
-            if synth:
-                parts.append(synth)
-                if self._strength is not None:
-                    self._strength.record_synth_delivery()  # SYNTHESIS 递送 = 全部条目被用
-        if self._journal is not None:
-            parts.append(self._journal.deliver(sid, self._config))
-        return "\n\n".join(part for part in parts if part)
+        home = self._home if self._home is not None else config.hermes_home()
+        return delivery.assemble_delivery(
+            home,
+            sid,
+            self._config,
+            query=query,
+            delivery_obj=self._delivery,
+            journal_obj=self._journal,
+            strength_obj=self._strength,
+        )
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
         """Warm the delivery cache for the next turn (runs on the host's own

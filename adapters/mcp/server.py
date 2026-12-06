@@ -197,18 +197,18 @@ class DreamingMCPServer:
     def _tool_get_delivery(self, args: dict[str, Any]) -> dict[str, Any]:
         session_id = str(args.get("session_id") or "")
         query = str(args.get("query") or "")
-        parts: list[str] = []
-        synth = self._delivery.prefetch(query, session_id=session_id, config=self._config)
-        if synth:
-            parts.append(synth)
-            self._strength.record_synth_delivery()
-        jdeliv = self._journal.deliver(session_id, self._config)
-        if jdeliv:
-            parts.append(jdeliv)
-        text = "\n\n".join(p for p in parts if p)
+        text = delivery.assemble_delivery(
+            self._home,
+            session_id,
+            self._config,
+            query=query,
+            delivery_obj=self._delivery,
+            journal_obj=self._journal,
+            strength_obj=self._strength,
+        )
         if not text:
             return {"ok": True, "delivered": False, "text": "",
-                    "note": "当前无新增递送（SYNTHESIS 无变化、无新通气条目）。"}
+                    "note": "当前无新增递送（简报与通气均无变化）。"}
         return {"ok": True, "delivered": True, "text": text}
 
     def _tool_run_dream(self, args: dict[str, Any]) -> dict[str, Any]:

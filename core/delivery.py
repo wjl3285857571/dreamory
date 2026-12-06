@@ -29,18 +29,155 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any, Optional
 
 SYNTHESIS_FILENAME = "SYNTHESIS.md"
+DREAM_FILENAME = "DREAM.md"
 STATE_FILENAME = "prefetch_state.json"
+DELIVERY_WARNINGS_FILENAME = "delivery_warnings.json"
 DEV_LOG_FILENAME = "dev.log"
 
-STRATEGY_ON_CHANGE = "on_change"
+STRATEGY_INDEX_PLUS_CHANGES = "index_plus_changes"
+STRATEGY_ON_CHANGE = "on_change"  # legacy alias → mapped to index_plus_changes
 STRATEGY_EVERY_TURN = "every_turn"
-DEFAULT_STRATEGY = STRATEGY_ON_CHANGE
+DEFAULT_STRATEGY = STRATEGY_INDEX_PLUS_CHANGES
 DEFAULT_MAX_PREFETCH_CHARS = 40000
+DEFAULT_CHANGES_MAX_CHARS = 3000
+RECENT_CHANGES_NIGHTS = 3
+
+CHANGES_HEADER = "## 近期变化条目（最近 3 晚）"
+DREAM_HEADER = "## 昨晚反思（DREAM）"
+
+_H2_RE = re.compile(r"^## (?!#)(.+?)\s*$")
+_H3_RE = re.compile(r"^### (?!#)(.+?)\s*$")
+_INDEX_LINE_RE = re.compile(r"^-\s*\*\*(.+?)\*\*\s*(?:—|--|-)\s*(.+?)\s*$")
+_PINNED_SUFFIX_RE = re.compile(r"\s*📌pinned\s*$")
+
+
+def _base_name(raw_title: str) -> str:
+    return _PINNED_SUFFIX_RE.sub("", str(raw_title or "").strip()).strip()
+
+
+def _sha16(text: str) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _extract_index_section(text: str) -> tuple[str, dict[str, str]]:
+    """提取 ``## 索引`` 节全文及 ``{条目名: 整行文本}`` 映射；无索引节返回 ``("", {})``。"""
+    lines = text.splitlines()
+    start = -1
+    for i, line in enumerate(lines):
+        if line.rstrip() == "## 索引":
+            start = i
+            break
+    if start < 0:
+        return "", {}
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if _H2_RE.match(lines[j]) or lines[j].strip() == "---":
+            end = j
+            break
+    block_lines = list(lines[start:end])
+    while block_lines and not block_lines[-1].strip():
+        block_lines.pop()
+    index_map: dict[str, str] = {}
+    for ln in block_lines[1:]:
+        m = _INDEX_LINE_RE.match(ln.strip())
+        if m:
+            index_map[_base_name(m.group(1))] = ln.strip()
+    return "\n".join(block_lines), index_map
+
+
+def _extract_entry_map(text: str) -> dict[str, dict[str, str]]:
+    """解析综合稿全部 ``###`` 条目 → ``{条目名: {section, full_block, body_hash}}``。"""
+    lines = text.splitlines()
+    n = len(lines)
+    section = ""
+    entries: dict[str, dict[str, str]] = {}
+    for i, line in enumerate(lines):
+        m2 = _H2_RE.match(line)
+        if m2:
+            section = m2.group(1).strip()
+            continue
+        m3 = _H3_RE.match(line)
+        if not m3:
+            continue
+        j = i + 1
+        while j < n and not (_H2_RE.match(lines[j]) or _H3_RE.match(lines[j])):
+            j += 1
+        body_lines = list(lines[i + 1:j])
+        while body_lines and not body_lines[-1].strip():
+            body_lines.pop()
+        name = _base_name(m3.group(1))
+        body = "\n".join(body_lines).strip()
+        entries[name] = {
+            "section": section,
+            "full_block": f"### {m3.group(1).strip()}\n{body}" if body else f"### {m3.group(1).strip()}",
+            "body_hash": _sha16(body),
+        }
+    return entries
+
+
+def _build_changes_section(
+    recent_nights: list[dict[str, Any]],
+    entry_map: dict[str, dict[str, str]],
+    index_map: dict[str, str],
+    delivered_entries: dict[str, str],
+    changes_limit: int,
+) -> tuple[str, dict[str, str]]:
+    """按新鲜度由近到远组装最近 3 晚实质变化条目：
+    - 条目级同会话去重：本会话已递送且正文哈希未变的条目不重发；
+    - 昨晚（最新一晚）全部保全文，绝不砍；
+    - 更早夜晚若超 ``changes_max_chars``，超出条目退回索引结论行，并在段尾明示未附条数。
+    """
+    seen_names: set[str] = set()
+    # 按夜晚分组（recent_nights 已按日期倒序：index 0 为最新一晚）
+    grouped: list[tuple[str, list[tuple[str, dict[str, str]]]]] = []
+    for night in recent_nights:
+        dt = str(night.get("date") or "")
+        items: list[tuple[str, dict[str, str]]] = []
+        for raw_name in night.get("changed") or []:
+            nm = _base_name(raw_name)
+            if not nm or nm in seen_names or nm not in entry_map:
+                continue
+            seen_names.add(nm)
+            info = entry_map[nm]
+            if delivered_entries.get(nm) == info["body_hash"]:
+                continue  # 本会话已递过且正文未变 → 跳过
+            items.append((nm, info))
+        if items:
+            grouped.append((dt, items))
+
+    if not grouped:
+        return "", {}
+
+    out_parts: list[str] = [CHANGES_HEADER]
+    used = len(CHANGES_HEADER)
+    newly_delivered: dict[str, str] = {}
+    fallback_lines: list[str] = []
+
+    for night_idx, (dt, items) in enumerate(grouped):
+        is_latest_night = (night_idx == 0)
+        for nm, info in items:
+            block = f"<!-- {dt} -->\n{info['full_block']}" if False else info["full_block"]
+            add_len = len(block) + 2
+            if is_latest_night or used + add_len <= changes_limit:
+                out_parts.append(block)
+                used += add_len
+                newly_delivered[nm] = info["body_hash"]
+            else:
+                idx_line = index_map.get(nm) or f"- **{nm}** — {info['section']}"
+                fallback_lines.append(idx_line)
+
+    if fallback_lines:
+        out_parts.append(
+            "\n".join(fallback_lines)
+            + f"\n（另有 {len(fallback_lines)} 条较早变化仅附索引结论，可按需用 dreaming_search 取全文）"
+        )
+    return "\n\n".join(out_parts), newly_delivered
 
 
 def _now() -> str:
@@ -54,8 +191,10 @@ def _local_date(mtime_epoch: float) -> str:
 
 
 def coerce_strategy(value: Any) -> str:
-    """Unknown/missing strategy values fall back to ``on_change``."""
-    return value if value in (STRATEGY_ON_CHANGE, STRATEGY_EVERY_TURN) else DEFAULT_STRATEGY
+    """``on_change`` 兼容映射至 ``index_plus_changes``；未知值亦回退默认策略。"""
+    if value == STRATEGY_EVERY_TURN:
+        return STRATEGY_EVERY_TURN
+    return STRATEGY_INDEX_PLUS_CHANGES
 
 
 def _int_config(value: Any, default: int) -> int:
@@ -156,42 +295,133 @@ class SynthesisDelivery:
         except OSError:
             return None
 
+    def _dream_path(self, config: dict) -> Path:
+        workspace = str(config.get("workspace") or "")
+        return Path(workspace) / DREAM_FILENAME if workspace \
+            else self._dreaming_dir.parent / "dreams" / DREAM_FILENAME
+
+    def _record_size_warning(self, session_id: str, chars: int, limit: int) -> None:
+        """max_prefetch_chars 降级为告警：记录到 dev.log 与 delivery_warnings.json，不截断递送。"""
+        msg = f"简报超告警线: {chars} chars > {limit} (session={session_id!r})"
+        self._log(msg)
+        wpath = self._dreaming_dir / DELIVERY_WARNINGS_FILENAME
+        try:
+            self._dreaming_dir.mkdir(parents=True, exist_ok=True)
+            items: list[dict[str, Any]] = []
+            if wpath.is_file():
+                raw = json.loads(wpath.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    items = raw
+            items.append({"ts": _now(), "date": _now()[:10], "session_id": session_id,
+                          "chars": chars, "limit": limit})
+            items = items[-50:]
+            tmp = wpath.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, wpath)
+        except Exception:
+            pass
+
     def _prepare(self, session_id: str, config: dict) -> tuple[str, Optional[tuple[int, int]], Optional[dict[str, Any]]]:
         """Read + hash + state-machine decision (read-only). Returns (text_to_send, fingerprint, pending_record)."""
         path = self._synthesis_path(config)
         fingerprint = self._fingerprint(path)
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        raw_strategy = config.get("prefetch_strategy")
+        if raw_strategy == STRATEGY_ON_CHANGE:
+            self._log(f"prefetch_strategy=on_change 已兼容映射为 {STRATEGY_INDEX_PLUS_CHANGES}")
+        strategy = coerce_strategy(raw_strategy)
+        limit = _int_config(config.get("max_prefetch_chars"), DEFAULT_MAX_PREFETCH_CHARS)
+        changes_limit = _int_config(config.get("changes_max_chars"), DEFAULT_CHANGES_MAX_CHARS)
+
+        syn_exists = path.is_file()
+        raw = ""
+        if syn_exists:
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                self._log(f"SYNTHESIS unreadable at {path}: {exc!r}")
+                return "", fingerprint, None
+        dream_path = self._dream_path(config)
+        dream_text = ""
+        if dream_path.is_file():
+            try:
+                dream_text = dream_path.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                dream_text = ""
+
+        if not syn_exists and not dream_text:
             self._log(f"SYNTHESIS missing: {path} (returning empty this turn)")
             return "", fingerprint, None
-        except (OSError, UnicodeDecodeError) as exc:
-            self._log(f"SYNTHESIS unreadable at {path}: {exc!r}")
-            return "", fingerprint, None
-        if not isinstance(raw, str):  # pragma: no cover - read_text returns str
-            return "", fingerprint, None
-
-        limit = _int_config(config.get("max_prefetch_chars"), DEFAULT_MAX_PREFETCH_CHARS)
-        strategy = coerce_strategy(config.get("prefetch_strategy"))
 
         if strategy == STRATEGY_EVERY_TURN:
             text = truncate_for_prefetch(raw, limit) + self._missed_dream_notice()
             self._log(f"send session={session_id!r} strategy=every_turn chars={len(text)} (no state written)")
             return text, fingerprint, None
 
-        # on_change: decide against the persisted per-session record.
-        date = _local_date(fingerprint[0] / 1e9) if fingerprint else ""
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        # 新制：index_plus_changes（老稿子无「## 索引」节时平滑降级为全文 on_change）
         record = self._load_state().get(str(session_id or ""))
-        if isinstance(record, dict) and record.get("date") == date and record.get("hash") == digest:
-            self._log(f"skip session={session_id!r} strategy=on_change date={date} hash={digest} (unchanged)")
+        if not isinstance(record, dict):
+            record = {}
+        date = _local_date(fingerprint[0] / 1e9) if fingerprint else ""
+        digest = _sha16(raw) if raw else ""
+        dream_hash = _sha16(dream_text) if dream_text else ""
+
+        index_block, index_map = _extract_index_section(raw) if raw else ("", {})
+        parts: list[str] = []
+        delivered_entries = dict(record.get("delivered_entries") or {}) if isinstance(record.get("delivered_entries"), dict) else {}
+        changed_anything = False
+        new_index_hash = str(record.get("index_hash") or "")
+        new_dream_hash = str(record.get("dream_hash") or "")
+
+        if raw and index_block:
+            # 1) 索引段（按 index_hash 去重）
+            cur_index_hash = _sha16(index_block)
+            if cur_index_hash != new_index_hash:
+                parts.append(index_block)
+                new_index_hash = cur_index_hash
+                changed_anything = True
+
+            # 2) 变化条目段（最近 3 晚实质变化 + 条目级去重 + 新鲜度兜底）
+            try:
+                from .dream import recent_substantive_changes
+                recent = recent_substantive_changes(self._dreaming_dir.parent, nights=RECENT_CHANGES_NIGHTS)
+            except Exception:
+                recent = []
+            entry_map = _extract_entry_map(raw)
+            changes_block, newly_delivered = _build_changes_section(
+                recent, entry_map, index_map, delivered_entries, changes_limit,
+            )
+            if changes_block:
+                parts.append(changes_block)
+                delivered_entries.update(newly_delivered)
+                changed_anything = True
+        elif raw:
+            # 老稿子降级路径：无 ## 索引节 → 全文按 on_change 去重，绝不截断
+            if not (record.get("date") == date and record.get("hash") == digest):
+                parts.append(raw)
+                changed_anything = True
+
+        # 3) DREAM.md 段（变化时才递，同会话不重发）
+        if dream_text and dream_hash != new_dream_hash:
+            parts.append(f"{DREAM_HEADER}\n\n{dream_text}")
+            new_dream_hash = dream_hash
+            changed_anything = True
+
+        if not changed_anything or not parts:
+            self._log(f"skip session={session_id!r} strategy={strategy} date={date} hash={digest} (unchanged)")
             return "", fingerprint, None
-        text = truncate_for_prefetch(raw, limit) + self._missed_dream_notice()
+
+        text = "\n\n".join(parts) + self._missed_dream_notice()
+        if limit > 0 and len(text) > limit:
+            self._record_size_warning(str(session_id or ""), len(text), limit)
+
         pending_record = {
             "date": date,
             "hash": digest,
+            "index_hash": new_index_hash,
+            "dream_hash": new_dream_hash,
+            "delivered_entries": delivered_entries,
             "sent_at": _now(),
-            "reason": "first" if record is None else "date-or-hash-changed",
+            "reason": "first" if not record else "changed",
         }
         return text, fingerprint, pending_record
 
@@ -214,11 +444,14 @@ class SynthesisDelivery:
         record = {
             "date": pending_record["date"],
             "hash": pending_record["hash"],
+            "index_hash": pending_record.get("index_hash", ""),
+            "dream_hash": pending_record.get("dream_hash", ""),
+            "delivered_entries": pending_record.get("delivered_entries") or {},
             "sent_at": pending_record["sent_at"],
         }
         self._write_state(session_id, record)
         self._log(
-            f"send session={session_id!r} strategy=on_change date={record['date']} "
+            f"send session={session_id!r} strategy={STRATEGY_INDEX_PLUS_CHANGES} date={record['date']} "
             f"hash={record['hash']} chars={chars} (reason={reason})"
         )
 
@@ -256,3 +489,36 @@ class SynthesisDelivery:
                 fh.write(f"{_now()} [prefetch] {message}\n")
         except OSError:
             pass
+
+
+def assemble_delivery(
+    home: Path | str,
+    session_id: str,
+    config: dict,
+    *,
+    query: str = "",
+    delivery_obj: Optional[SynthesisDelivery] = None,
+    journal_obj: Optional[Any] = None,
+    strength_obj: Optional[Any] = None,
+) -> str:
+    """三档递送统一入口（原生 prefetch / MCP / hooks 共用一处组装）：
+    顺序固定：索引 / 变化条目 / DREAM / daily 段 / 记事增量。
+    """
+    base = Path(home)
+    d = delivery_obj if delivery_obj is not None else SynthesisDelivery(base)
+    parts: list[str] = []
+    synth_brief = d.prefetch(query, session_id=session_id, config=config)
+    if synth_brief:
+        parts.append(synth_brief)
+        if strength_obj is not None:
+            strength_obj.record_synth_delivery()
+        else:
+            from .strength import StrengthLedger
+            StrengthLedger(base).record_synth_delivery()
+    if journal_obj is None:
+        from .journal import Journal
+        journal_obj = Journal(base)
+    jdeliv = journal_obj.deliver(session_id, config)
+    if jdeliv:
+        parts.append(jdeliv)
+    return "\n\n".join(p for p in parts if p)
