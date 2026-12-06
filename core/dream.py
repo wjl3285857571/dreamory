@@ -84,9 +84,13 @@ RECONCILE_FILENAME = "reconcile.md"
 RECONCILE_DIRNAME = "reconcile"
 # 深梦整份提交可选元信息（标注实质变更条目）；变化状态落盘在 dreaming/section_state.json
 COMMIT_META_FILENAME = "commit_meta.json"
+DREAM_FILENAME = "DREAM.md"
+DREAM_ARCHIVE_DIRNAME = "dream"
+DREAM_MAX_BYTES = 6144     # 6KB 硬顶（裁定③）
+DREAM_REQUIRED_SECTIONS = ("察觉", "自省", "进展", "悬着的")
 SECTION_STATE_FILENAME = "section_state.json"
 RECENT_CHANGES_NIGHTS = 3
-STAGING_FILES = STAGING_FILES + (RECONCILE_FILENAME, COMMIT_META_FILENAME)
+STAGING_FILES = STAGING_FILES + (RECONCILE_FILENAME, COMMIT_META_FILENAME, DREAM_FILENAME)
 DIARY_MAX_BYTES = 4096     # 4KB 硬顶
 SYNTHESIS_MAX_BYTES = 49152  # 48KB 硬顶
 CHANGES_DIRNAME = "changes"
@@ -753,6 +757,20 @@ def recent_substantive_changes(home: Path | str, *,
     return rows[: max(1, int(nights))]
 
 
+def _check_dream_reflection(dream_path: Path) -> list[str]:
+    """校验可选 DREAM.md（放了就必检）：大小 ≤ 6144 B，且含察觉 / 自省 / 进展 / 悬着的四节。"""
+    errors: list[str] = []
+    size = dream_path.stat().st_size
+    if size > DREAM_MAX_BYTES:
+        errors.append(f"{DREAM_FILENAME} 超硬顶: {size} B > {DREAM_MAX_BYTES} B")
+    text = dream_path.read_text(encoding="utf-8", errors="replace")
+    h2_titles = [_H2_RE.match(ln).group(1).strip() for ln in text.splitlines() if _H2_RE.match(ln)]  # type: ignore[union-attr]
+    missing = [req for req in DREAM_REQUIRED_SECTIONS if not any(req in t for t in h2_titles)]
+    if missing:
+        errors.append(f"{DREAM_FILENAME} 缺少必选反思节: {missing}（须含 察觉 / 自省 / 进展 / 悬着的）")
+    return errors
+
+
 def _dream_prep(home: Path, date: str,
                 dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
     dreaming_dir = home / "dreaming"
@@ -1386,6 +1404,11 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
     # -- 校验 4：repair 只含合法迁移 ------------------------------------------
     errors.extend(_check_repair(home, date, repair_path, dreams_dir))
 
+    # -- 校验可选 DREAM.md（放了就必检、未放不拦旧流程）------------------------
+    dream_reflection_path = staging / DREAM_FILENAME
+    if dream_reflection_path.is_file():
+        errors.extend(_check_dream_reflection(dream_reflection_path))
+
     # -- 校验可选 commit_meta.json（深梦实质变更标注）--------------------------
     commit_meta_path = staging / COMMIT_META_FILENAME
     commit_meta: Optional[dict[str, Any]] = None
@@ -1444,6 +1467,23 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
         reconcile_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(reconcile_path), str(reconcile_target))
         moved.append(str(reconcile_target))
+
+    # -- DREAM.md 落盘与归档（裁定③：覆盖最新 + 另存 dreams/dream/<date>.md + 日记留指针）
+    if dream_reflection_path.is_file():
+        dream_text = dream_reflection_path.read_text(encoding="utf-8", errors="replace")
+        dream_arc = dreams_dir / DREAM_ARCHIVE_DIRNAME / f"{date}.md"
+        dream_arc.parent.mkdir(parents=True, exist_ok=True)
+        dream_arc.write_text(dream_text, encoding="utf-8")
+        dream_latest = dreams_dir / DREAM_FILENAME
+        shutil.move(str(dream_reflection_path), str(dream_latest))
+        moved.extend([str(dream_latest), str(dream_arc)])
+        diary_dst = dreams_dir / f"{date}.md"
+        if diary_dst.is_file():
+            pointer = f"dreams/{DREAM_ARCHIVE_DIRNAME}/{date}.md"
+            cur_diary = diary_dst.read_text(encoding="utf-8", errors="replace")
+            if pointer not in cur_diary:
+                with diary_dst.open("a", encoding="utf-8") as fh:
+                    fh.write(f"\n> 反思归档：`{pointer}`\n")
 
     # -- 更新 section_state.json（实质变化条目状态）----------------------------
     final_syn_path = dreams_dir / SYNTHESIS_FILENAME
