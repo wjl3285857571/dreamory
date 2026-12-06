@@ -41,9 +41,10 @@ SOURCE_MARK = "原文检索"
 
 # 工具 schema（裸 name/description/parameters，宿主 normalize 口径）
 TOOL_DESCRIPTION = (
-    "在本地 dreaming 原文里按关键词检索（只读，不写任何文件、不改任何状态）。"
-    "搜 raw 会话原文（含 peer 同步副本）与 journal 通气日志，"
-    "返回带会话与时间出处的片段。可选 since/until 限定时间范围（YYYY-MM-DD 或带时区 ISO）。"
+    "在本地 dreaming 记忆里按关键词检索（只读，不写任何文件、不改任何状态）。"
+    "同时搜 SYNTHESIS.md 综合稿（按节/按条目返回全文与出处）、raw 会话原文（含 peer 同步副本）"
+    "与 journal 通气日志，结果标明来源层。可选 source 限定来源（all/synthesis/raw），"
+    "可选 since/until 限定原文与日志的时间范围（YYYY-MM-DD 或带时区 ISO）。"
     "搜不到会如实返回空结果——不要编造答案。"
 )
 
@@ -56,6 +57,11 @@ TOOL_SCHEMA: dict[str, Any] = {
             "query": {
                 "type": "string",
                 "description": "关键词，可多个（空格分隔，全部命中才算，大小写不敏感）",
+            },
+            "source": {
+                "type": "string",
+                "enum": ["all", "synthesis", "raw"],
+                "description": "可选：检索来源层，all=综合稿+原文+日志（默认）/ synthesis=仅综合稿 / raw=仅原文与日志",
             },
             "since": {
                 "type": "string",
@@ -71,6 +77,9 @@ TOOL_SCHEMA: dict[str, Any] = {
 }
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_H2_RE = re.compile(r"^## (?!#)(.+?)\s*$")
+_H3_RE = re.compile(r"^### (?!#)(.+?)\s*$")
+_ENTRY_NUM_RE = re.compile(r"^(\d+)[\.、\s]")
 
 # (目录/文件名, 结果 kind, 行类型) —— 遍历顺序：本机 raw → peer raw → 本机 journal → peer journal
 RAW_SOURCES = (
@@ -143,7 +152,9 @@ class RawSearch:
     """只读检索器。没有任何写路径（无 open('w')、无 os.replace、无 mkdir）。"""
 
     def __init__(self, home: Path | str) -> None:
-        self._dreaming_dir = Path(home) / "dreaming"
+        self._home = Path(home)
+        self._dreaming_dir = self._home / "dreaming"
+        self._dreams_dir = self._home / "dreams"
 
     # -- public (never raises) ------------------------------------------------
 
@@ -154,11 +165,11 @@ class RawSearch:
         until: Optional[str] = None,
         max_results: int = DEFAULT_MAX_RESULTS,
         max_chars: int = DEFAULT_MAX_CHARS,
+        source: Optional[str] = None,
     ) -> dict[str, Any]:
-        """检索四个来源，返回带出处片段；命中按文件顺序（raw 先、journal 后），
-        双限截断。永远不写文件。"""
+        """检索综合稿、raw 原文与 journal 记事，返回带来源层与出处的结果；永远不写文件。"""
         try:
-            return self._search(query, since, until, max_results, max_chars)
+            return self._search(query, since, until, max_results, max_chars, source=source)
         except Exception as exc:  # 只读工具也要兜底：绝不抛进对话轮
             return {
                 "ok": False,
@@ -178,6 +189,7 @@ class RawSearch:
             query.strip(),
             since=args.get("since") if isinstance(args.get("since"), str) else None,
             until=args.get("until") if isinstance(args.get("until"), str) else None,
+            source=args.get("source") if isinstance(args.get("source"), str) else None,
         )
 
     def handle_tool_call(self, tool_name: str, args: Any) -> str:
@@ -190,7 +202,8 @@ class RawSearch:
     # -- internals -------------------------------------------------------------
 
     def _search(self, query: str, since: Optional[str], until: Optional[str],
-                max_results: int, max_chars: int) -> dict[str, Any]:
+                max_results: int, max_chars: int,
+                source: Optional[str] = None) -> dict[str, Any]:
         terms = _terms(query)
         if not terms:
             return {
@@ -201,25 +214,29 @@ class RawSearch:
             }
         since_dt = _boundary(since, is_until=False)
         until_dt = _boundary(until, is_until=True)
+        scope = source if source in ("all", "synthesis", "raw") else "all"
 
         matches: list[dict[str, Any]] = []
-        # raw（本机 + peer）：turn 行的 user / assistant 各自命中即一条
-        for dirname, kind in RAW_SOURCES:
-            raw_dir = self._dreaming_dir / dirname
-            if not raw_dir.is_dir():
-                continue
-            for path in sorted(raw_dir.glob("*.jsonl")):
-                matches.extend(self._scan_raw(path, kind, terms, since_dt, until_dt))
-        # journal（本机 + peer）：text 命中即一条
-        for filename, kind in JOURNAL_SOURCES:
-            matches.extend(self._scan_journal(
-                self._dreaming_dir / filename, kind, terms, since_dt, until_dt))
+        # 1) 综合稿（按节 / 按条目返回全文；仅在未限定时间窗或显式指定 synthesis 时查）
+        if scope == "synthesis" or (scope == "all" and since_dt is None and until_dt is None):
+            matches.extend(self._scan_synthesis(terms))
+        # 2) raw 与 journal（原文检索与记事检索）
+        if scope in ("all", "raw"):
+            for dirname, kind in RAW_SOURCES:
+                raw_dir = self._dreaming_dir / dirname
+                if not raw_dir.is_dir():
+                    continue
+                for path in sorted(raw_dir.glob("*.jsonl")):
+                    matches.extend(self._scan_raw(path, kind, terms, since_dt, until_dt))
+            for filename, kind in JOURNAL_SOURCES:
+                matches.extend(self._scan_journal(
+                    self._dreaming_dir / filename, kind, terms, since_dt, until_dt))
 
         total = len(matches)
         returned, truncated = self._apply_limits(matches, max_results, max_chars)
         note = ""
         if total == 0:
-            note = (f"没有找到与关键词「{query}」相关的原文（raw / raw-peer / "
+            note = (f"没有找到与关键词「{query}」相关的记忆（SYNTHESIS / raw / raw-peer / "
                     f"journal / journal-peer 均无命中）。如实回答不知道，不要编造。")
         elif truncated:
             note = f"命中 {total} 条，超双限只返回 {len(returned)} 条（截断）。"
@@ -229,6 +246,74 @@ class RawSearch:
             "hits": total, "returned": len(returned), "truncated": truncated,
             "results": returned, "note": note,
         }
+
+    def _scan_synthesis(self, terms: list[str]) -> list[dict[str, Any]]:
+        """检索 dreams/SYNTHESIS.md：按条目（###）或无子条目的整节（##）返回全文与出处。"""
+        syn_path = self._dreams_dir / "SYNTHESIS.md"
+        if not syn_path.is_file():
+            return []
+        try:
+            text = syn_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        lines = text.splitlines()
+        n = len(lines)
+        out: list[dict[str, Any]] = []
+        i = 0
+        while i < n:
+            m2 = _H2_RE.match(lines[i])
+            if not m2:
+                i += 1
+                continue
+            section = m2.group(1).strip()
+            sec_end = i + 1
+            while sec_end < n and not _H2_RE.match(lines[sec_end]):
+                sec_end += 1
+            if section == "索引":
+                i = sec_end
+                continue
+            # 找本节下的所有 ### 条目
+            h3_positions = [k for k in range(i + 1, sec_end) if _H3_RE.match(lines[k])]
+            if h3_positions:
+                for idx_pos, start in enumerate(h3_positions):
+                    end = h3_positions[idx_pos + 1] if idx_pos + 1 < len(h3_positions) else sec_end
+                    title = _H3_RE.match(lines[start]).group(1).strip()  # type: ignore[union-attr]
+                    body_lines = list(lines[start + 1:end])
+                    while body_lines and not body_lines[-1].strip():
+                        body_lines.pop()
+                    full_text = f"### {title}\n" + "\n".join(body_lines) if body_lines else f"### {title}"
+                    haystack = f"{section}\n{full_text}"
+                    if _matches_all(haystack, terms):
+                        num_m = _ENTRY_NUM_RE.match(title)
+                        entry_id = num_m.group(1) if num_m else ""
+                        out.append({
+                            "kind": "synthesis",
+                            "layer": "综合稿",
+                            "section": section,
+                            "entry": title,
+                            "entry_id": entry_id,
+                            "citation": f"SYNTHESIS.md · {section} > {title}",
+                            "text": full_text,
+                            "snippet": full_text,
+                        })
+            else:
+                body_lines = list(lines[i + 1:sec_end])
+                while body_lines and not body_lines[-1].strip():
+                    body_lines.pop()
+                full_text = f"## {section}\n" + "\n".join(body_lines) if body_lines else f"## {section}"
+                if _matches_all(full_text, terms):
+                    out.append({
+                        "kind": "synthesis",
+                        "layer": "综合稿",
+                        "section": section,
+                        "entry": "",
+                        "entry_id": "",
+                        "citation": f"SYNTHESIS.md · {section}",
+                        "text": full_text,
+                        "snippet": full_text,
+                    })
+            i = sec_end
+        return out
 
     def _scan_raw(self, path: Path, kind: str, terms: list[str],
                   since_dt: Optional[datetime.datetime],
