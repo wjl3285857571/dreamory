@@ -3,6 +3,33 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-06
+
+### 新增
+
+- **综合稿五节定版结构与写法纪律**：更新两套做梦提示词（`core/` 与 `plugin/` 同步），收敛为
+  `索引 / 〇总纲 / 一他是谁 / 二怎么对他 / 三我的毛病 / 四悬着的事 / 附去哪查`，确立加粗结论打头、
+  不挂勘误注、全稿 `###` 条目化、索引每行带 ≤60 字结论的写法纪律。
+- **变化条目机制（`dreaming/section_state.json`）**：按 `###` 条目追踪内容哈希与最近实质变更日期；
+  增量夜以 `changes.json` 为准，深梦整份提交通过可选 `commit_meta.json` 显式标注实质变更，纯润色不计入；
+  无标注且整稿大改时仅更新基线并在当晚日记留一行提示，不拦提交。
+- **递送重排（五段简报 + 条目级去重）**：原生 / MCP / Hooks 三档统一由 `core.delivery.assemble_delivery`
+  组装五段简报（索引 / 最近 3 晚实质变化条目 / DREAM 反思 / daily 段 / 记事增量）；变化段独立上限
+  `changes_max_chars`（默认 3000），按新鲜度保昨晚全文、较早溢出退回索引结论并明示条数；`max_prefetch_chars`
+  降级为告警不截断；旧策略 `on_change` 兼容映射至 `index_plus_changes`。
+- **`dreaming_search` 扩展到综合稿**：支持按节与按 `###` 条目返回综合稿全文并标注来源层与出处，
+  与 raw / journal 原文检索并列，支持可选 `source` 过滤（`all` / `synthesis` / `raw`）。
+- **`DREAM.md` 反思落地**：staging 白名单纳入 `DREAM.md`（上限 6144 B、四节结构校验，放了必检、未放不拦旧流程）；
+  落盘时覆盖 `dreams/DREAM.md` 并自动归档至 `dreams/dream/<日期>.md`，同时在当天日记留一行指针。
+- **综合稿双模式（`synthesis_mode`）**：支持 `understanding`（精简，默认：备料附宿主事实并标「已有，不许抄」）
+  与 `full`（本体：综合稿末尾维护 `## 事实区` 主题小表，`core/retire.py` 按节整节豁免零命中退休）。
+
+### 变更
+
+- **对账降级**：`core/reconcile.py` 默认仅报**真矛盾**（数值冲突或肯否定相反），小出入由梦按规则自对齐
+  （事实以宿主为准、只改综合稿不写宿主文件）；本体模式下对账整体关闭；简报超 `max_prefetch_chars`
+  告警同步汇总到当晚对账节。
+
 ## [0.2.3] - 2026-12-06
 
 ### 新增

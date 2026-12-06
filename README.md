@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-378%20passed-brightgreen.svg" alt="Tests: 378 passed" />
-    <img src="https://img.shields.io/badge/version-0.2.3-orange.svg" alt="Version: 0.2.3" />
+    <img src="https://img.shields.io/badge/tests-389%20passed-brightgreen.svg" alt="Tests: 389 passed" />
+    <img src="https://img.shields.io/badge/version-0.3.0-orange.svg" alt="Version: 0.3.0" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
