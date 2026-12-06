@@ -818,8 +818,21 @@ def _dream_prep(home: Path, date: str,
     level_info = _classify_level(len(kept), kept_chars, home, date)
     _record_day_level(home, date, _day_level(len(kept), kept_chars, home))
 
-    # -- 只读对账素材（宿主记忆 vs 综合稿/当日日记/台账）------------------------
-    reconcile_result = _reconcile_material(home, date, cfg, syn_text)
+    # -- 综合稿双模式（understanding 精简 / full 本体）------------------------
+    syn_mode = config.synthesis_mode(cfg)
+    host_facts_texts: dict[str, str] = {}
+    if syn_mode == config.SYNTHESIS_MODE_UNDERSTANDING:
+        host_mem = reconcile.load_host_memory(home, cfg)
+        host_facts_texts = dict(host_mem.get("texts") or {})
+        reconcile_result = _reconcile_material(home, date, cfg, syn_text)
+    else:
+        # 本体模式无外部事实源可比，对账整体关闭
+        reconcile_result = {
+            "skipped": True,
+            "reason": "本体模式（synthesis_mode=full）无外部宿主事实源，对账关闭",
+            "candidates": [],
+            "host_files_read": [],
+        }
 
     # -- 漏梦检测（近 7 天有 raw 原文但无对应日记的日期，排除本次正在跑的 date）---
     missed_dates = [d for d in missed_dream_dates(home) if d != date]
@@ -837,7 +850,8 @@ def _dream_prep(home: Path, date: str,
                                       nominations, hl, th, promos, puc, pcd, pcs,
                                       level_info, reconcile_result,
                                       retired_hits, retire_candidates,
-                                      missed_dates, daily_entries),
+                                      missed_dates, daily_entries,
+                                      syn_mode, host_facts_texts),
                        encoding="utf-8")
 
     # -- backfill session_end gaps (phase-4 leftover; idempotent) -------------
@@ -866,6 +880,7 @@ def _dream_prep(home: Path, date: str,
         "retire_candidates": retire_candidates,
         "missed_dates": missed_dates,
         "daily_entries": daily_entries,
+        "synthesis_mode": syn_mode,
         "level": level_info["level"],
         "level_reason": level_info["reason"],
         "lean_streak": level_info["lean_streak"],
@@ -981,6 +996,35 @@ def _render_daily_section(daily_entries: Optional[list[dict[str, Any]]]) -> list
     return lines
 
 
+def _render_synthesis_mode_section(syn_mode: str,
+                                   host_facts_texts: Optional[dict[str, str]] = None) -> list[str]:
+    """双模式备料说明：understanding 附宿主事实并标「已有，不许抄」；full 指示写 ## 事实区 小表。"""
+    if syn_mode == config.SYNTHESIS_MODE_FULL:
+        return [
+            "## 综合稿模式（synthesis_mode = full · 本体模式）",
+            "",
+            "> 宿主无原生记忆，综合稿兼任正本。请在稿件末尾维护 `## 事实区`，按主题拆成 `###` 小表条目"
+            "（人物档案 / 偏好 / 环境与设备 / 常用路径 / 项目状态 / 红线全文），一行一条，只留现值 + 日期，"
+            "不写故事；`## 事实区` 整节豁免零命中退休，深梦时定期清理已确认过时的行。不新建任何额外文件。",
+            "",
+        ]
+    lines: list[str] = [
+        "## 综合稿模式（synthesis_mode = understanding · 理解模式）",
+        "",
+        "> 宿主自带原生记忆文件，综合稿只写判断、规律与指针，**不抄宿主已有事实**。",
+        "",
+    ]
+    if host_facts_texts:
+        lines.append("### 宿主已有事实参考（已有，不许抄）")
+        lines.append("")
+        for fname, content in host_facts_texts.items():
+            snippet = str(content or "").strip()
+            if len(snippet) > 4000:
+                snippet = snippet[:4000] + "\n…（余下内容略，完整见宿主原文件）"
+            lines += [f"#### {fname}（已有，不许抄）", "", snippet, ""]
+    return lines
+
+
 def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
                   total_turns: int, total_chars: int, dup: int,
                   kept: list[dict[str, Any]], kept_chars: int,
@@ -993,7 +1037,9 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
                   retired_hits: Optional[list[dict[str, Any]]] = None,
                   retire_candidates: Optional[list[dict[str, Any]]] = None,
                   missed_dates: Optional[list[str]] = None,
-                  daily_entries: Optional[list[dict[str, Any]]] = None) -> str:
+                  daily_entries: Optional[list[dict[str, Any]]] = None,
+                  syn_mode: str = config.DEFAULT_SYNTHESIS_MODE,
+                  host_facts_texts: Optional[dict[str, str]] = None) -> str:
     lines: list[str] = [
         f"# {date} 备料包（dream input）",
         "",
@@ -1021,6 +1067,7 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
         "",
     ]
     lines += _render_level_section(level_info)
+    lines += _render_synthesis_mode_section(syn_mode, host_facts_texts)
     lines += [
         "## 路径表（梦会话按这里定位与写产出）",
         "",

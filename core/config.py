@@ -39,6 +39,10 @@ DEFAULT_DREAM_LEAN_STREAK_THRESHOLD = 3
 # 对账只读宿主记忆文件，默认 <hermes_home>/memories/{MEMORY,USER}.md（可在 config 中覆盖）
 HOST_MEMORY_RELPATH = "memories/MEMORY.md"
 HOST_USER_RELPATH = "memories/USER.md"
+# 综合稿双模式：understanding（精简，默认：宿主自带记忆） / full（本体：宿主无原生记忆，综合稿兼任正本）
+SYNTHESIS_MODE_UNDERSTANDING = "understanding"
+SYNTHESIS_MODE_FULL = "full"
+DEFAULT_SYNTHESIS_MODE = SYNTHESIS_MODE_UNDERSTANDING
 
 
 def hermes_home() -> Path:
@@ -71,6 +75,7 @@ def default_config(home: Path | None = None) -> dict:
         "dream_lean_streak_threshold": DEFAULT_DREAM_LEAN_STREAK_THRESHOLD,
         "host_memory_file": str((home or hermes_home()) / HOST_MEMORY_RELPATH),
         "host_user_file": str((home or hermes_home()) / HOST_USER_RELPATH),
+        "synthesis_mode": DEFAULT_SYNTHESIS_MODE,
     }
 
 
@@ -136,3 +141,19 @@ def machine_names(home: Path | None = None) -> tuple[tuple[str, ...], str]:
         if name not in names:
             names.append(name)
     return tuple(names), ""
+
+
+def synthesis_mode(cfg: dict) -> str:
+    """读取综合稿模式（understanding / full）；非法或缺失回退 understanding。"""
+    val = str((cfg or {}).get("synthesis_mode") or "").strip().lower()
+    if val in (SYNTHESIS_MODE_UNDERSTANDING, SYNTHESIS_MODE_FULL):
+        return val
+    return DEFAULT_SYNTHESIS_MODE
+
+
+def detect_host_synthesis_mode(home: Path | None = None) -> str:
+    """按宿主是否存在原生记忆文件判定推荐模式（供安装时定死，不在运行期自动切换）。"""
+    base = home or hermes_home()
+    if (base / HOST_MEMORY_RELPATH).is_file() or (base / HOST_USER_RELPATH).is_file():
+        return SYNTHESIS_MODE_UNDERSTANDING
+    return SYNTHESIS_MODE_FULL

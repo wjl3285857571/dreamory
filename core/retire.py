@@ -44,6 +44,8 @@ from typing import Any, Iterable, Optional
 
 RETIRE_STATE_FILENAME = "retire_state.json"
 RETIRED_FILENAME = "RETIRED.md"
+# 本体模式「事实区」二级节标题（裁定④）：整节豁免 25 晚零命中自动退休
+FACTS_SECTION_TITLE = "事实区"
 
 # 退休阈值：连续零命中晚数 ≥ 25 晚 → 进入 retire_candidates（任务书 3.4）
 RETIRE_STREAK_THRESHOLD = 25
@@ -701,9 +703,14 @@ def update_entries(state: dict[str, Any], synth_entries: Iterable[dict[str, Any]
             rec["section"] = section
 
         # 分型与门槛每次按现行词表重算：改词表后老条目也立刻生效，不靠人工迁移
+        # 裁定④：「## 事实区」整节豁免 25 晚零命中自动退休
         words = [str(k).strip() for k in rec.get("keywords") or [] if str(k).strip()]
         rec["keywords_type"] = keyword_types(words)
-        rec["auto_retire_eligible"] = any(t == SPECIFIC for t in rec["keywords_type"].values())
+        is_facts_section = (section.strip() == FACTS_SECTION_TITLE)
+        rec["auto_retire_eligible"] = (
+            False if is_facts_section
+            else any(t == SPECIFIC for t in rec["keywords_type"].values())
+        )
 
         result = score_hits({"name": name, "keywords": rec.get("keywords") or [],
                             "keywords_type": rec["keywords_type"]}, day_material)
