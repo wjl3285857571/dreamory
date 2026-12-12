@@ -29,6 +29,15 @@ from core import config, delivery, journal, storage, strength
 EVENT_SESSION_START = "SessionStart"
 EVENT_STOP = "Stop"
 
+# 精简版即时记事提醒（与 core.journal.RECORDING_RULES 同源，专供 --with-rules 每轮附加）
+RECORDING_REMINDER = (
+    "## 即时记事提醒（dreamory）\n"
+    "本轮若出现以下情况，回复前顺手调一次 dreaming_record（一句话；绝不记录凭证、密钥、token、cookie 或敏感隐私）："
+    "daily=生活与工作近况/项目阶段进展；fact=跨会话新事实（端口、路径、环境、配置）；"
+    "decision=刚拍板的决定；fix=刚修完的问题。"
+    "纯寒暄、纯知识问答、未定稿过程不记；单轮最多一两条。"
+)
+
 
 def resolve_home(cli_home: Optional[str]) -> Path:
     """数据根目录：``--home`` > ``DREAMING_HOME`` > ``HERMES_HOME`` > ``~/.hermes``。"""
@@ -171,9 +180,16 @@ def stop(hook_input: dict[str, Any], home: Path | str) -> None:
 # ---------------------------------------------------------------------------
 # 宿主无关原语（供任意支持 Hook 的 Agent 自行桥接调用）
 # ---------------------------------------------------------------------------
-def deliver(session_id: str, home: Path | str) -> str:
-    """宿主无关递送原语：返回当前会话应注入的记忆文本（无更新则返回空串）。"""
-    return session_start({"session_id": str(session_id or "")}, home)
+def deliver(session_id: str, home: Path | str, *, with_rules: bool = False) -> str:
+    """宿主无关递送原语：返回当前会话应注入的记忆文本（无更新则返回空串）。
+
+    ``with_rules=True`` 时在末尾附加精简版「即时记事提醒」（不走去重，即使本轮记忆无更新也会返回）。
+    """
+    text = session_start({"session_id": str(session_id or "")}, home)
+    if not with_rules:
+        return text
+    base = text.rstrip()
+    return f"{base}\n\n{RECORDING_REMINDER}" if base else RECORDING_REMINDER
 
 
 def _parse_standard_turns(payload: Any) -> list[tuple[str, str]]:
@@ -241,11 +257,13 @@ def _main_deliver(argv: list[str]) -> int:
     )
     parser.add_argument("--home", help="dreamory 数据根目录")
     parser.add_argument("--session-id", default="", help="会话标识（用于 on_change 与日志水位）")
+    parser.add_argument("--with-rules", action="store_true",
+                        help="在末尾附加精简版「即时记事提醒」（不走去重，便于每轮 Hook 提醒调用 dreaming_record）")
     parser.add_argument("--json", action="store_true", dest="as_json",
                         help='以 JSON 输出 {"text": "..."}')
     args = parser.parse_args(argv)
     home = resolve_home(args.home)
-    text = deliver(args.session_id, home)
+    text = deliver(args.session_id, home, with_rules=args.with_rules)
     if args.as_json:
         sys.stdout.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
     elif text:
