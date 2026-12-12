@@ -49,6 +49,45 @@ def test_deliver_empty_and_with_synthesis_json_and_plain(tmp_path):
     assert json.loads(out2) == {"text": ""}
 
 
+def test_deliver_with_rules_flag_and_api(tmp_path):
+    home = tmp_path / "home"
+    # 默认关闭：空态仍为空串，不含提醒
+    assert hk.deliver("s-rules-default", home) == ""
+    rc0, out0 = _run_cli(["deliver", "--home", str(home), "--session-id", "s-rules-default", "--json"])
+    assert rc0 == 0
+    assert json.loads(out0) == {"text": ""}
+
+    # 空态 + --with-rules：直接返回精简版即时记事提醒（不走去重）
+    rc_empty, out_empty = _run_cli(
+        ["deliver", "--home", str(home), "--session-id", "s-rules-empty", "--with-rules", "--json"]
+    )
+    assert rc_empty == 0
+    empty_text = json.loads(out_empty)["text"]
+    assert empty_text == hk.RECORDING_REMINDER
+    assert "dreaming_record" in empty_text
+
+    # 有 SYNTHESIS.md + --with-rules：首次同时含记忆与末尾提醒；二次同会话去重记忆但仍带提醒
+    dreams = home / "dreams"
+    dreams.mkdir(parents=True, exist_ok=True)
+    syn = "# SYNTHESIS\n\n## 索引\n- **条一** — 一、节\n\n## 一、节\n\n### 条一\n正文。\n"
+    (dreams / "SYNTHESIS.md").write_text(syn, encoding="utf-8")
+
+    rc1, out1 = _run_cli(["deliver", "--home", str(home), "--session-id", "s-rules", "--with-rules"])
+    assert rc1 == 0
+    assert "## 索引" in out1 and "条一" in out1
+    assert out1.rstrip().endswith(hk.RECORDING_REMINDER)
+
+    rc2, out2 = _run_cli(["deliver", "--home", str(home), "--session-id", "s-rules", "--with-rules", "--json"])
+    assert rc2 == 0
+    text2 = json.loads(out2)["text"]
+    assert "## 索引" not in text2
+    assert text2 == hk.RECORDING_REMINDER
+
+    # Python API 直调验证
+    assert hk.deliver("s-rules", home, with_rules=False) == ""
+    assert hk.deliver("s-rules", home, with_rules=True) == hk.RECORDING_REMINDER
+
+
 def test_capture_deduplicates_and_accepts_three_shapes(tmp_path):
     home = tmp_path / "home"
     payload = {
@@ -163,5 +202,7 @@ def test_self_adapt_guide_exists_and_sanitized():
     text = guide.read_text(encoding="utf-8")
     assert "dreamory-hooks deliver" in text
     assert "dreamory-hooks capture" in text
+    assert "--with-rules" in text
+    assert "dream_settings.json" in text
     assert "03:30" in text
     assert "/Users/" not in text and "/home/" not in text
