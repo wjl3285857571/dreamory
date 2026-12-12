@@ -3,6 +3,13 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.2] - 2026-12-13
+
+### 新增
+
+- **`dreamory-hooks deliver --with-rules` 可选开关**：默认关闭，开启后在递送末尾附加精简版「即时记事提醒（dreamory）」（不走去重，便于 `PreInvocation` 等逐轮钩子提醒主动调用 `dreaming_record`），并补齐 CLI 与 Python API 配套单测。
+- **无头宿主定时做梦最小写权限指南**：在 `docs/HOOK_SELF_ADAPT.md` 补充 `--with-rules` 用法及无头模式（如 Antigravity CLI / Claude Code `-p`）最小目录白名单权限配置说明（含目录尾斜杠注意事项，无需放宽全局沙箱）。
+
 ## [0.3.1] - 2026-12-07
 
 ### 变更

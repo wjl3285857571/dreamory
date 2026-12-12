@@ -24,10 +24,11 @@
 ### 1. 递送原语：`dreamory-hooks deliver`
 
 ```bash
-dreamory-hooks deliver --home <YOUR_DREAMING_HOME> --session-id <SESSION_ID> [--json]
+dreamory-hooks deliver --home <YOUR_DREAMING_HOME> --session-id <SESSION_ID> [--with-rules] [--json]
 ```
 
 - **行为**：按 `on_change` 策略检查 `SYNTHESIS.md`（有更新或本会话首次出现才发），并附带该会话未读的 `journal.jsonl` 增量及近 7 天漏梦提示（若有）。
+- **可选参数 `--with-rules`**（默认关闭）：在输出末尾附加精简版「即时记事提醒（dreamory）」（不走去重，即使本轮记忆无更新也会返回）。适合配合 `PreInvocation` 等逐轮钩子使用，提醒模型在完成重要进展、事实变更、拍板决定或排障修复后主动调用 `dreaming_record`。
 - **输出**：
   - 默认：直接向 stdout 输出纯文本；若无新内容则输出空（0 字节）。
   - 加 `--json`：向 stdout 输出 `{"text": "..."}`（无新内容时为 `{"text": ""}`），方便桥接脚本按宿主 JSON 协议再包装。
@@ -164,3 +165,23 @@ Agent 完成接入后，**新开一个对话**（让宿主加载新的 MCP 与 H
 2. 尝试以非阻塞方式获取文件锁 `<YOUR_DREAMING_HOME>/dreaming/catchup.lock`（拿不到锁说明后台已在补跑，直接跳过）。
 3. 以脱离进程（`start_new_session=True` / `nohup ... &`）在后台拉起 `<YOUR_DREAM_RUNNER_CMD>`，按日期顺序补跑漏掉的梦，日志写到 `<YOUR_DREAMING_HOME>/dreaming/catchup.log`。
 4. 主钩子进程立刻返回 `0`，**绝不阻塞当前对话**；补跑落盘后，下一轮递送自动带上更新后的综合稿。
+
+### 3. 无头宿主定时做梦的最小写权限配置
+
+部分宿主（如 Antigravity CLI、Claude Code `-p` 无头模式等）在非交互定时任务中默认拦截文件写入，会导致夜间做梦停在 `dream_staging/` 写不进日记或台账。**切勿为此关闭全局沙箱或放宽全盘写权限**，推荐为定时做梦单独配置一份最小权限文件（如 `<YOUR_DREAMING_HOME>/dream_settings.json`），仅放行数据目录与 `dreamory` MCP 工具：
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "write_file(<YOUR_DREAMING_HOME>/)",
+      "read_file(<YOUR_DREAMING_HOME>/)",
+      "edit_file(<YOUR_DREAMING_HOME>/)",
+      "call_mcp_tool(dreamory:*)"
+    ]
+  }
+}
+```
+
+- **注意目录尾部斜杠**：规则中的目录前缀须以 `/` 结尾（`<YOUR_DREAMING_HOME>/`），以精准限定在该目录子树内，避免误匹配同前缀目录，也不会放权到工作区或其他敏感路径。
+- 在定时脚本调用无头宿主命令时显式传入该配置文件（例如 `--settings <YOUR_DREAMING_HOME>/dream_settings.json`，具体参数名以宿主 CLI 文档为准），并验证一次空/测试暂存区写入与 `dream_commit` 落盘即可。
