@@ -178,7 +178,7 @@ def test_old_config_backfilled_with_defaults(home):
     assert err == ""
     assert cfg["prefetch_strategy"] == "index_plus_changes"
     assert cfg["max_prefetch_chars"] == 40000
-    assert cfg["changes_max_chars"] == 3000
+    assert cfg["changes_max_chars"] == 6800
 
 
 # 附加：不同会话互不影响（各自首递）

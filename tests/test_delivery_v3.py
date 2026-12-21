@@ -111,6 +111,8 @@ def test_changes_freshness_fallback_keeps_latest_night_and_announces_older(tmp_p
     assert "### 条三" in out and "丙" * 100 in out  # 昨晚全保，绝不砍
     assert "### 条一" not in out  # 最旧一晚退回索引行
     assert "条较早变化仅附索引结论" in out  # 明示未附条数
+    # v0.3.3：已退回索引结论的条目同样计入已送达，下一轮不再重复补推全文
+    assert assemble_delivery(home, "sess-tight", cfg) == ""
 
 
 def test_max_prefetch_chars_warns_without_truncating_and_legacy_on_change_maps(tmp_path):

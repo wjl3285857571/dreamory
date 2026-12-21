@@ -45,7 +45,7 @@ STRATEGY_ON_CHANGE = "on_change"  # legacy alias → mapped to index_plus_change
 STRATEGY_EVERY_TURN = "every_turn"
 DEFAULT_STRATEGY = STRATEGY_INDEX_PLUS_CHANGES
 DEFAULT_MAX_PREFETCH_CHARS = 40000
-DEFAULT_CHANGES_MAX_CHARS = 3000
+DEFAULT_CHANGES_MAX_CHARS = 6800
 RECENT_CHANGES_NIGHTS = 3
 
 CHANGES_HEADER = "## 近期变化条目（最近 3 晚）"
@@ -171,6 +171,8 @@ def _build_changes_section(
             else:
                 idx_line = index_map.get(nm) or f"- **{nm}** — {info['section']}"
                 fallback_lines.append(idx_line)
+                # 已向本会话递出索引结论行，记入已送达，避免下一轮重复补发全文
+                newly_delivered[nm] = info["body_hash"]
 
     if fallback_lines:
         out_parts.append(
