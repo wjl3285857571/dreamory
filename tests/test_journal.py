@@ -235,3 +235,35 @@ def test_state_file_separate_from_prefetch_state(home):
     # 水位按文件分开记——本机 offset + peer peer_offset（旧记录只有 offset）
     assert set(js["writer"]) == {"offset", "peer_offset"}
     assert js["writer"] == {"offset": 1, "peer_offset": 0}
+
+
+def test_new_session_skips_journal_entries_already_dreamed(tmp_path):
+    """v0.3.3: 新会话首次起步跳过 <= 最近正式日记日期的老条目，不删原文件，只推之后的新条目。"""
+    home = tmp_path / "home"
+    dreaming = home / "dreaming"
+    dreams = home / "dreams"
+    dreaming.mkdir(parents=True)
+    dreams.mkdir(parents=True)
+    # 已完成 2026-12-17 的正式梦境日记
+    (dreams / "2026-12-17.md").write_text("# 2026-12-17 · 常规夜 1\n", encoding="utf-8")
+
+    # 写入 3 条记录：12-10（已入梦）、12-17（已入梦）、12-20（未入梦）
+    jpath = dreaming / "journal.jsonl"
+    rows = [
+        {"v": 1, "ts": "2026-12-10T10:00:00+08:00", "session_id": "s-old", "type": "fact", "text": "旧事实一"},
+        {"v": 1, "ts": "2026-12-17T22:00:00+08:00", "session_id": "s-old", "type": "decision", "text": "当晚决定二"},
+        {"v": 1, "ts": "2026-12-20T09:00:00+08:00", "session_id": "s-new", "type": "fix", "text": "最新修复三"},
+    ]
+    jpath.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+    j = Journal(home)
+    import datetime as _dt
+    now = _dt.datetime.fromisoformat("2026-12-21T18:00:00+08:00")
+    out1 = j.deliver("reader-fresh", {}, now=now)
+    assert "旧事实一" not in out1
+    assert "当晚决定二" not in out1
+    assert "最新修复三" in out1
+    # 原文件一行不删
+    assert len(jpath.read_text(encoding="utf-8").splitlines()) == 3
+    # 水位已推过全部 3 条，第二轮不再重复发
+    assert j.deliver("reader-fresh", {}, now=now) == ""

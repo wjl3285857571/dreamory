@@ -31,10 +31,28 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
 from .strength import StrengthLedger  # prefetch 递送时记「被用」
+
+_DIARY_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
+
+
+def _latest_dream_date(dreams_dir: Path) -> Optional[str]:
+    """Return the latest YYYY-MM-DD diary date in ``dreams_dir``, or None."""
+    try:
+        if not dreams_dir.is_dir():
+            return None
+        dates = [
+            m.group(1)
+            for p in dreams_dir.iterdir()
+            if p.is_file() and (m := _DIARY_DATE_RE.match(p.name))
+        ]
+        return max(dates) if dates else None
+    except OSError:
+        return None
 
 JOURNAL_FILENAME = "journal.jsonl"
 PEER_JOURNAL_FILENAME = "journal-peer.jsonl"
@@ -352,6 +370,13 @@ class Journal:
                 daily_entries_delivered = daily_entries_delivered[daily_dropped:]
 
             # -- 2) 记事增量段：跳过已在 daily 段出现过的条目 ------------------
+            # 新会话首次起步时，若已有成功做梦的日记，直接越过该日及之前已入梦的历史条目
+            # （不删 journal.jsonl，也不影响 daily 24h 窗口或进行中的老会话）。
+            last_dream_date = (
+                _latest_dream_date(self._dreaming_dir.parent / "dreams")
+                if rec is None
+                else None
+            )
             inc_lines: list[str] = []
             inc_delivered: list[dict[str, Any]] = []
             used = len(JOURNAL_HEADER)
@@ -366,6 +391,11 @@ class Journal:
                         new_offset = index  # 已在 daily 段覆盖，不再重复递送；水位照常越过
                         skipped.discard(index)
                         continue
+                    if last_dream_date and offset == 0:
+                        ts_dt = _parse_ts(entry.get("ts"))
+                        if ts_dt is not None and ts_dt.date().isoformat() <= last_dream_date:
+                            new_offset = index  # 已在最近夜梦中消化，新会话不再重灌
+                            continue
                     entry_sid = str(entry.get("session_id") or "")
                     if entry_sid == sid:
                         new_offset = index  # never deliver to the writer itself; still advance
