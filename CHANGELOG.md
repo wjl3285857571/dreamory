@@ -3,6 +3,18 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.3] - 2026-12-21
+
+### 修复
+
+- **新会话跳过已入梦的老记事条目**：`core/journal.py` 在新会话首次递送增量段时，自动越过最近一次正式日记日期（`dreams/YYYY-MM-DD.md`）及之前已入梦的历史 `fact`/`decision`/`fix` 条目（不删原 `journal.jsonl`、不影响 24 小时 `daily` 窗口与进行中的老会话），避免每次新对话反复灌入陈年旧账。
+- **修复变化条目折叠后第 2 轮重复补推**：`core/delivery.py` 在 `_build_changes_section` 折叠分支同步将已输出索引结论行的条目记入本会话 `delivered_entries`，彻底消除首轮截断后次轮偷偷补推全文的问题。
+
+### 变更
+
+- **放宽变化条目单轮上限与日记硬顶**：`changes_max_chars` 默认值由 `3000` 调整至 `6800`（便于最近 3 晚常规变更在首轮一次递完）；`diary.md` 硬顶（`DIARY_MAX_BYTES`）由 `4096 B`（4KB）放宽至 `6144 B`（6KB），减少高密度对话日夜间提交误拒。
+- **补全做梦提示词中的 `DREAM.md` 反思日记规范**：在 `core/dream_prompt.md` 与 `plugin/dream_prompt.md` 同步补入可选 `DREAM.md`（仅完整梦 / 深梦按需产出，6KB 硬顶，含 `察觉 / 自省 / 进展 / 悬着的` 四节）写法说明，接通 `v0.3.0` 已落地的后端校验与递送管道。
+
 ## [0.3.2] - 2026-12-13
 
 ### 新增
