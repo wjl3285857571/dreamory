@@ -80,3 +80,29 @@ def test_dream_md_rejects_missing_section_and_oversize(tmp_path):
     r2 = dream_commit("2026-12-06", home=home2)
     assert r2["ok"] is False
     assert any("DREAM.md 超硬顶" in e for e in r2["errors"]), r2
+
+
+def test_diary_max_bytes_6kb_and_prompts_include_dream_reflection(tmp_path):
+    """v0.3.3: diary.md 硬顶放宽至 6144 B，且两套 dream_prompt 均含 DREAM.md 规范。"""
+    home_ok = tmp_path / "h_ok"
+    _stage_base(home_ok, "2026-12-06")
+    # 5000 B（此前 4096 B 会拒收，现应放行）
+    (home_ok / "dreaming" / "dream_staging" / "2026-12-06" / "diary.md").write_text(
+        "# 2026-12-06 日记\n\n" + ("记" * 1650) + "\n", encoding="utf-8"
+    )
+    res_ok = dream_commit("2026-12-06", home=home_ok)
+    assert res_ok["ok"] is True, res_ok
+
+    home_big = tmp_path / "h_big"
+    _stage_base(home_big, "2026-12-06")
+    (home_big / "dreaming" / "dream_staging" / "2026-12-06" / "diary.md").write_text(
+        "# 2026-12-06 日记\n\n" + ("超" * 2100) + "\n", encoding="utf-8"
+    )
+    res_big = dream_commit("2026-12-06", home=home_big)
+    assert res_big["ok"] is False
+    assert any("diary.md 超硬顶" in e and "6144" in e for e in res_big["errors"]), res_big
+
+    for rel in ("core/dream_prompt.md", "plugin/dream_prompt.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "DREAM.md" in text and "## 察觉" in text and "## 悬着的" in text
+        assert "6KB 硬顶" in text
