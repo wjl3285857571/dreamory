@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from core import config, delivery, dream, journal, search, storage, strength
+from core import config, delivery, dream, inbox, journal, search, storage, strength
 
 SERVER_NAME = "dreaming-mcp"
 SERVER_VERSION = "0.1.0"
@@ -52,12 +52,8 @@ class JsonRpcError(Exception):
 
 
 def resolve_home(cli_home: Optional[str]) -> Path:
-    """数据根目录：``--home`` > ``DREAMING_HOME`` > ``HERMES_HOME`` > ``~/.hermes``。"""
-    raw = (cli_home
-           or os.environ.get("DREAMING_HOME")
-           or os.environ.get("HERMES_HOME")
-           or str(Path.home() / ".hermes"))
-    return Path(raw).expanduser()
+    """数据根目录：``--home`` > ``DREAMORY_HOME`` > ``DREAMING_HOME`` > ``HERMES_HOME`` > ``~/.dreamory``。"""
+    return config.resolve_home(cli_home)
 
 
 def _with_optional_session(base_parameters: dict[str, Any]) -> dict[str, Any]:
@@ -184,7 +180,23 @@ class DreamingMCPServer:
         ts = self._journal.append(session_id, entry_type, text)
         if ts is None:
             return {"ok": False, "error": "journal write failed"}
-        return {"ok": True, "type": entry_type, "recorded": ts}
+        agent = inbox.current_agent_name(
+            args.get("agent") if isinstance(args.get("agent"), str) else None
+        )
+        if agent:
+            inbox.append_inbox(
+                self._home,
+                agent,
+                entry_type,
+                text,
+                session_id=session_id,
+                path=str(args.get("path") or ""),
+                ts=ts,
+            )
+        resp: dict[str, Any] = {"ok": True, "type": entry_type, "recorded": ts}
+        if agent:
+            resp["agent"] = agent
+        return resp
 
     def _tool_search(self, args: dict[str, Any]) -> dict[str, Any]:
         result = self._search.run(args)

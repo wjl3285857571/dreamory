@@ -40,12 +40,8 @@ RECORDING_REMINDER = (
 
 
 def resolve_home(cli_home: Optional[str]) -> Path:
-    """数据根目录：``--home`` > ``DREAMING_HOME`` > ``HERMES_HOME`` > ``~/.hermes``。"""
-    raw = (cli_home
-           or os.environ.get("DREAMING_HOME")
-           or os.environ.get("HERMES_HOME")
-           or str(Path.home() / ".hermes"))
-    return Path(raw).expanduser()
+    """数据根目录：``--home`` > ``DREAMORY_HOME`` > ``DREAMING_HOME`` > ``HERMES_HOME`` > ``~/.dreamory``。"""
+    return config.resolve_home(cli_home)
 
 
 # ---------------------------------------------------------------------------

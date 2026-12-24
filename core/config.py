@@ -48,9 +48,51 @@ DEFAULT_DREAM_SCHEDULE_TIME = "03:30"
 DEFAULT_CATCHUP_MODE = "background"
 
 
+# 全局默认数据目录名（~/.dreamory）
+DEFAULT_GLOBAL_DIRNAME = ".dreamory"
+
+
+def default_global_home() -> Path:
+    """Default global dreamory directory (``~/.dreamory``)."""
+    return (Path.home() / DEFAULT_GLOBAL_DIRNAME).expanduser()
+
+
+def has_explicit_dreamory_home() -> bool:
+    """True when the user explicitly set ``DREAMORY_HOME`` or ``DREAMING_HOME``."""
+    return bool(
+        (os.environ.get("DREAMORY_HOME") or "").strip()
+        or (os.environ.get("DREAMING_HOME") or "").strip()
+    )
+
+
+def resolve_home(cli_home: str | Path | None = None) -> Path:
+    """Resolve dreamory data root with explicit env precedence:
+
+    ``cli_home`` > ``DREAMORY_HOME`` > ``DREAMING_HOME`` > ``HERMES_HOME`` > ``~/.dreamory``.
+
+    Explicit ``DREAMORY_HOME`` always wins over ``~/.dreamory`` even when both
+    exist on disk.
+    """
+    if cli_home is not None and str(cli_home).strip():
+        return Path(cli_home).expanduser()
+    for env_key in ("DREAMORY_HOME", "DREAMING_HOME", "HERMES_HOME"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return Path(val).expanduser()
+    return default_global_home()
+
+
 def hermes_home() -> Path:
-    """The Hermes home the provider is running under (HERMES_HOME, else ~/.hermes)."""
-    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
+    """Legacy home resolver (respects DREAMORY_HOME / DREAMING_HOME / HERMES_HOME,
+    else ~/.dreamory if present, else ~/.hermes for backwards compatibility)."""
+    for env_key in ("DREAMORY_HOME", "DREAMING_HOME", "HERMES_HOME"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return Path(val).expanduser()
+    global_dir = default_global_home()
+    if global_dir.exists():
+        return global_dir
+    return (Path.home() / ".hermes").expanduser()
 
 
 def config_path(home: Path | None = None) -> Path:
