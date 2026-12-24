@@ -1,0 +1,131 @@
+"""Unified CLI entrypoint for dreamory v0.4.0 core operations.
+
+Subcommands in v0.4.0 (strictly scoped; ``link/unlink`` & daily greeting belong to v0.4.1):
+- ``dreamory search <query>``   — BM25 + multi-filter read-only search (incl. RETIRED)
+- ``dreamory revive <name>``    — deterministically revive an entry from RETIRED.md
+- ``dreamory import <agent>``   — cold-start import of historical Codex / Claude sessions
+- ``dreamory migrate``          — safe migration to ~/.dreamory with backup verification
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Optional
+
+from core import config, importer, migrate, retire, search
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    res = search.RawSearch(home).search(
+        args.query,
+        since=args.since,
+        until=args.until,
+        max_results=args.limit,
+        source=args.source,
+        agent=args.agent,
+        path=args.path,
+        sort=args.sort,
+        include_retired=not args.no_retired,
+        fuzzy=args.fuzzy,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_revive(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    res = retire.revive_retired_entry(home, args.name, dry_run=args.dry_run)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    if args.agent == "codex" and not args.source:
+        res = importer.import_codex_sessions(None, home, dry_run=args.dry_run)
+    elif args.agent == "claude" and not args.source:
+        res = importer.import_claude_sessions(None, home, dry_run=args.dry_run)
+    else:
+        if not args.source:
+            print(json.dumps({"ok": False, "error": "--source is required for custom agent"},
+                             ensure_ascii=False))
+            return 2
+        res = importer.import_agent_sessions(args.agent, args.source, home, dry_run=args.dry_run)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_migrate(args: argparse.Namespace) -> int:
+    target = config.resolve_home(args.target) if args.target else config.default_global_home()
+    extras = []
+    for item in args.extra or []:
+        if "=" not in item:
+            print(json.dumps({"ok": False, "error": f"--extra must be agent=path, got: {item}"},
+                             ensure_ascii=False))
+            return 2
+        agent_name, path_str = item.split("=", 1)
+        extras.append((agent_name, path_str))
+    res = migrate.migrate_home(
+        args.primary,
+        target,
+        extra_sources=extras,
+        backup_root=args.backup_root,
+        conflict_report_dir=args.conflict_dir,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="dreamory",
+        description="dreamory CLI (v0.4.0: search / revive / import / migrate)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_search = sub.add_parser("search", help="BM25 + 多维筛选只读检索（含冷库）")
+    p_search.add_argument("query", help="检索关键词或自然语言")
+    p_search.add_argument("--home", help="数据目录（缺省按 DREAMORY_HOME > ~/.dreamory）")
+    p_search.add_argument("--source", choices=["all", "synthesis", "raw", "retired"], default="all")
+    p_search.add_argument("--agent", help="按来源 Agent 筛选")
+    p_search.add_argument("--path", help="按项目路径子串筛选")
+    p_search.add_argument("--since", help="起始时间")
+    p_search.add_argument("--until", help="结束时间")
+    p_search.add_argument("--sort", choices=["relevance", "newest"], default="relevance")
+    p_search.add_argument("--limit", type=int, default=search.DEFAULT_MAX_RESULTS)
+    p_search.add_argument("--no-retired", action="store_true", help="排除 RETIRED.md 冷库")
+    p_search.add_argument("--fuzzy", action="store_true", help="开启 BM25 自然语言宽召回")
+    p_search.set_defaults(func=_cmd_search)
+
+    p_revive = sub.add_parser("revive", help="将 RETIRED.md 冷库条目原样复活回 SYNTHESIS.md")
+    p_revive.add_argument("name", help="冷库条目名称")
+    p_revive.add_argument("--home", help="数据目录")
+    p_revive.add_argument("--dry-run", action="store_true", help="仅预演体检，不落盘")
+    p_revive.set_defaults(func=_cmd_revive)
+
+    p_import = sub.add_parser("import", help="冷启动导入 Codex / Claude Code 历史会话至 raw/")
+    p_import.add_argument("agent", help="来源 Agent 名（codex / claude / 自定义）")
+    p_import.add_argument("--source", help="源会话目录或 JSONL 文件（codex/claude 可省略用默认路径）")
+    p_import.add_argument("--home", help="目标数据目录")
+    p_import.add_argument("--dry-run", action="store_true", help="仅扫描统计，不写盘")
+    p_import.set_defaults(func=_cmd_import)
+
+    p_mig = sub.add_parser("migrate", help="安全迁移存量目录至 ~/.dreamory/（带备份对账与冲突报告）")
+    p_mig.add_argument("--primary", required=True, help="主源目录（如 ~/.gemini/dreamory）")
+    p_mig.add_argument("--target", help="目标目录（默认 ~/.dreamory）")
+    p_mig.add_argument("--extra", action="append", help="合并源目录，格式 agent=path（可多次指定）")
+    p_mig.add_argument("--backup-root", help="备份存放父目录")
+    p_mig.add_argument("--conflict-dir", help="冲突报告输出目录")
+    p_mig.add_argument("--dry-run", action="store_true", help="仅预览统计，不执行复制")
+    p_mig.set_defaults(func=_cmd_migrate)
+
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

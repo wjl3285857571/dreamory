@@ -28,6 +28,7 @@ classifiers = [
 ]
 
 [project.scripts]
+dreamory = "adapters.cli:main"
 dreamory-mcp = "adapters.mcp.server:main"
 dreamory-hooks = "adapters.hooks.hooks:main"
 dreaming-mcp = "adapters.mcp.server:main"
@@ -51,4 +52,5 @@ only-include = [
   "examples",
   "docs/CORE_API.md",
   "docs/HOOK_SELF_ADAPT.md",
+  "docs/COLLECTOR_API.md",
 ]
