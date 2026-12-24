@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://img.shields.io/badge/tests-415%20passed-brightgreen.svg" alt="Tests: 415 passed" />
-    <img src="https://img.shields.io/badge/version-0.4.1-orange.svg" alt="Version: 0.4.1" />
+    <img src="https://img.shields.io/badge/version-0.4.2-orange.svg" alt="Version: 0.4.2" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -44,7 +44,7 @@ pip install dreamory
 # MCP tier: one command (Claude Code / Codex / Gemini CLI / Cursor, any MCP client)
 uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 
-# v0.4.0 / v0.4.1 unified CLI (search / revive / import / migrate / link / unlink / discover / briefing-check)
+# v0.4.x unified CLI (search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)
 dreamory search "keyword" --agent codex --sort relevance
 dreamory revive "<retired-entry-name>"
 dreamory import codex --dry-run
@@ -90,6 +90,12 @@ Both operations can happen in the same night in a fixed order: **restore first, 
 
 - **Zero-Residue Multi-Agent Linker (`dreamory link` / `unlink` / `discover`)**: stores generated hook scripts under `<home>/hooks/` and applies additive-only merges that preserve existing Orca hooks and third-party MCP servers; versioned `<home>/manifest.json` (`schema_version: 1`, backwards-compatible with legacy v0) guarantees clean `unlink` while preserving memory data. Enforces explicit `DREAMORY_HOME` precedence, guides disabling simple native auto-memory on Claude Code / Codex while defaulting Hermes to `supplement`, and keeps `discover` strictly read-only.
 - **Silent-Gated Daily Briefing & Catch-Up Primitives**: `core/briefing.py` ships 6 host-agnostic rules (1-minute silent gate, 4.5-hour away threshold without midnight cutoff, >1-hour hardware idle freeze with macOS / Windows / Linux fallback, single overwritten `greeting_brief.md` + minimal one-line trigger prompt, numbered `1/2/3` open items, and 10-minute timeout degradation for missed-dream catch-up).
+
+## Method Ledger & Nightly Blind-Spot Research (v0.4.2)
+
+- **Method ledger in the evolution domain (`core/evolution.py`)**: method cards (`<home>/evolution/methods/*.md`) and the append-only ledger (`<home>/evolution/ledger.jsonl`) are first-class; the legacy trial layout (`dreams/evolution/methods/` + `dreaming/evolution/ledger-<agent>.jsonl`) is read losslessly. Promotion requires all three gates: at least 2 independent successes (deduplicated by `attempt_family`), latest success within 30 days, and objective `evidence` on every counted success. `low`-risk methods auto-solidify only when `auto_approve_low_risk: true` (public default `false`) and stay revocable; `high`-risk methods always need a human approver and can never be self-approved. CLI: `dreamory method record/outcome/list/evaluate/promote/revoke`; MCP: `dreaming_method_record/outcome/list` (solidification stays CLI + human approval).
+- **Nightly blind-spot research (`core/blindspot.py`)**: at most 1-2 stuck questions per night are registered for outside research; conclusions must carry sources, and "unresolved" is recorded honestly when nothing solid is found. Retrieved text is wrapped in `<blindspot_data untrusted="true">` — data, never instructions. Zero dependencies and no bundled search SDK: structure and records only, retrieval channel is the host's. CLI: `dreamory blindspot pick/result/list`; MCP: `dreaming_blindspot_record`.
+- **v0.4.1 fixes**: Claude linking now uses Claude Code's own `SessionStart` event with the nested hook shape (previously Antigravity's `PreInvocation`, so the briefing hook never fired); Codex native-memory detection recognizes the real `[memories] generate_memories/use_memories` and `[features] memories` fields instead of false-alarming; linked MCP commands are written as absolute paths so GUI-minimal PATH environments can still launch them.
 
 > **Resilience, Default Schedule & Model Auto-Adaptation**: nightly dreaming never hardcodes a specific model or provider — it inherits the host's default model and fallback chain automatically as host models evolve. The default single-machine setup schedules nightly dreaming at **`03:30`** (`dream_schedule_time: "03:30"`) with **`background`** silent catch-up (`catchup_mode: "background"`, see [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)): if a night is missed due to sleep, shutdown, or quota exhaustion, `dreamory` surfaces missed dates from the last 7 days in awake delivery and the next prep pack and supports non-blocking background catch-up so nothing is silently lost. For multi-machine setups, customize machine names via `machines` in `dreaming/config.json` (defaults to `["beta", "alpha"]`).
 

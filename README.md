@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://img.shields.io/badge/tests-415%20passed-brightgreen.svg" alt="Tests: 415 passed" />
-    <img src="https://img.shields.io/badge/version-0.4.1-orange.svg" alt="Version: 0.4.1" />
+    <img src="https://img.shields.io/badge/version-0.4.2-orange.svg" alt="Version: 0.4.2" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -44,7 +44,7 @@ pip install dreamory
 # MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
 uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 
-# v0.4.0 / v0.4.1 统一 CLI（检索 / 复活 / 导入 / 迁移 / 无痕接入 / 静默简报门控）
+# v0.4.x 统一 CLI（检索 / 复活 / 导入 / 迁移 / 无痕接入 / 静默简报 / 方法账本 / 查卡点）
 dreamory search "关键词" --agent codex --sort relevance
 dreamory revive "<冷库条目名>"
 dreamory import codex --dry-run
@@ -53,6 +53,9 @@ dreamory discover
 dreamory link codex --dry-run
 dreamory unlink codex
 dreamory briefing-check --foreground
+dreamory method record M-demo-001 "示例方法" --agent demo --risk low
+dreamory method outcome M-demo-001 --ok --evidence "pytest passed" --attempt-family fam-a
+dreamory blindspot pick 2026-12-25 "卡住的问题"
 ```
 
 - hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
@@ -98,6 +101,12 @@ dreamory briefing-check --foreground
 
 - **无痕多 Agent 接入与卸载（`dreamory link` / `unlink` / `discover`）**：钩子脚本统一收归 `<home>/hooks/`，外部配置仅做追加合并并保留 Orca 等已有 Hook；通过版本化 `<home>/manifest.json`（`schema_version: 1`，兼容回滚旧版 v0）精确记账，支持 `unlink` 零残骸还原且完整保留记忆数据。严守 `DREAMORY_HOME` 显式优先禁止静默覆盖；对 Claude Code / Codex 提供关闭原生简陋记忆引导，对 Hermes 默认走 `supplement` 补充模式；`discover` 仅只读提醒不擅自改写。
 - **静默门控每日简报与跨平台补梦降级**：`core/briefing.py` 提供 6 条通用原语（1 分钟纯静默门控、离开 ≥ 4.5 小时不按零点硬切、硬件键鼠空闲 > 1 小时停刷活跃且支持 macOS / Windows / Linux 降级、覆盖写单一 `greeting_brief.md` + 极简一句话触发、悬着的事强制 `1/2/3` 分条换行、跨平台欠梦先补梦 10 分钟超时降级先发简报）。
+
+## 方法账本与夜间查卡点（v0.4.2）
+
+- **方法账本并入 evolution 域（`core/evolution.py`）**：方法卡（`<home>/evolution/methods/*.md`）与记账流水（`<home>/evolution/ledger.jsonl`）成为一等公民，试跑期旧布局（`dreams/evolution/methods/` + `dreaming/evolution/ledger-<agent>.jsonl`）无损兼容读入。晋升门禁三条全过才可固化：独立成功 ≥ 2（`attempt_family` 去重）+ 最近成功 ≤ 30 天 + 每次成功带客观 `evidence`。`low` 风险仅在配置 `auto_approve_low_risk: true` 时自动固化（公开默认 `false`）且可撤销；`high` 风险必须人工批准、严禁记录者自批。CLI：`dreamory method record/outcome/list/evaluate/promote/revoke`；MCP：`dreaming_method_record/outcome/list`（固化只走 CLI 人工批准）。
+- **夜间查卡点补盲（`core/blindspot.py`）**：做梦时每晚至多挑 1–2 个卡住的问题登记检索任务，结论必须带来源、查不到如实记「未解决」；检索材料以 `<blindspot_data untrusted="true">` 包裹，只当数据不当指令。零依赖、不内置搜索 SDK，只做结构与记录层，检索通道由宿主自备。CLI：`dreamory blindspot pick/result/list`；MCP：`dreaming_blindspot_record`。
+- **v0.4.1 三小修**：Claude 接入改用其自己的 `SessionStart` 事件名与嵌套钩子形状（此前误写 Antigravity 的 `PreInvocation`，简报钩子触发不到）；Codex 原生记忆检测认对 `[memories] generate_memories/use_memories`、`[features] memories` 等真实字段，不再误报未关；接入写入的 MCP 命令改绝对路径，GUI 极简 PATH 下也能拉起。
 
 > **韧性、默认定时与模型适配**：夜间做梦不硬编码任何具体模型或供应商，默认继承宿主当前默认模型与宿主级
 > Fallback 降级链（随宿主配置更新自动适配）。单机默认方案约定每日 **`03:30`** 定时做梦（`dream_schedule_time: "03:30"`）+ **`background`** 漏梦后台静默补跑（`catchup_mode: "background"`，详见 [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)）：睡眠唤醒或彻底关机错过窗口后，醒时递送与下一晚备料包会自动提示近 7 天漏梦日期并支持后台静默补跑，不会静默丢失。多机场景可在

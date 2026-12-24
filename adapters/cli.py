@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint for dreamory v0.4.1 operations.
+"""Unified CLI entrypoint for dreamory v0.4.2 operations.
 
 Subcommands:
 - ``dreamory search <query>``   — BM25 + multi-filter read-only search (incl. RETIRED)
@@ -9,6 +9,8 @@ Subcommands:
 - ``dreamory unlink [agent]``   — clean rollback using manifest.json (keeps memory data)
 - ``dreamory discover``         — read-only scan for unlinked local agents
 - ``dreamory briefing-check``   — silent-gated daily briefing check
+- ``dreamory method ...``       — method ledger (record/outcome/list/promote/revoke)
+- ``dreamory blindspot ...``    — nightly blind-spot research records
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import json
 import sys
 from typing import Optional
 
-from core import briefing, config, importer, linker, migrate, retire, search
+from core import blindspot, briefing, config, evolution, importer, linker, migrate, retire, search
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
@@ -125,10 +127,55 @@ def _cmd_briefing_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit(res: dict) -> int:
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_method(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    if args.method_command == "record":
+        return _emit(evolution.record_method(
+            home, args.id, args.title, agent=args.agent or "",
+            risk=args.risk, body=args.body or ""))
+    if args.method_command == "outcome":
+        return _emit(evolution.record_outcome(
+            home, args.id, ok=args.ok, evidence=args.evidence or "",
+            attempt_family=args.attempt_family or "", agent=args.agent or "",
+            note=args.note or ""))
+    if args.method_command == "list":
+        cards = evolution.list_methods(home)
+        return _emit({"ok": True, "methods": [
+            {k: c[k] for k in ("id", "title", "status", "risk", "agent")}
+            for c in cards]})
+    if args.method_command == "evaluate":
+        return _emit(evolution.evaluate_promotion(home, args.id))
+    if args.method_command == "promote":
+        return _emit(evolution.promote_method(home, args.id, approver=args.approver or ""))
+    if args.method_command == "revoke":
+        return _emit(evolution.revoke_method(home, args.id, reason=args.reason or ""))
+    return 2
+
+
+def _cmd_blindspot(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    if args.blindspot_command == "pick":
+        return _emit(blindspot.pick_blindspots(home, args.date, args.questions))
+    if args.blindspot_command == "result":
+        return _emit(blindspot.record_blindspot_result(
+            home, args.date, args.id, status=args.status,
+            conclusion=args.conclusion or "", sources=args.source or [],
+            retrieved_text=args.retrieved or ""))
+    if args.blindspot_command == "list":
+        return _emit({"ok": True, "date": args.date,
+                      "records": blindspot.read_blindspots(home, args.date)})
+    return 2
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory",
-        description="dreamory CLI (v0.4.1: search / revive / import / migrate / link / unlink / discover / briefing-check)",
+        description="dreamory CLI (v0.4.2: search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -194,6 +241,58 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_brief.add_argument("--idle-stop-seconds", type=float, default=briefing.DEFAULT_IDLE_STOP_SECONDS)
     p_brief.add_argument("--no-hw-idle", action="store_true", help="跳过硬件键鼠空闲探测")
     p_brief.set_defaults(func=_cmd_briefing_check)
+
+
+    p_method = sub.add_parser("method", help="方法账本：记卡 / 记结果 / 晋升门禁 / 固化与撤销")
+    msub = p_method.add_subparsers(dest="method_command", required=True)
+    pm_rec = msub.add_parser("record", help="新建试用方法卡")
+    pm_rec.add_argument("id", help="方法 id，形如 M-<agent>-001")
+    pm_rec.add_argument("title", help="方法标题")
+    pm_rec.add_argument("--agent", help="记录者 agent 名")
+    pm_rec.add_argument("--risk", choices=["low", "high"], default="high")
+    pm_rec.add_argument("--body", help="方法正文（步骤/适用条件）")
+    pm_rec.add_argument("--home", help="数据目录")
+    pm_out = msub.add_parser("outcome", help="记一次使用结果（成功必须带证据）")
+    pm_out.add_argument("id")
+    pm_out.add_argument("--ok", action="store_true", help="本次用成功（缺省记失败）")
+    pm_out.add_argument("--evidence", help="客观证据（成功必填）")
+    pm_out.add_argument("--attempt-family", help="尝试族（晋升去重用）")
+    pm_out.add_argument("--agent")
+    pm_out.add_argument("--note")
+    pm_out.add_argument("--home")
+    pm_list = msub.add_parser("list", help="列全部方法卡")
+    pm_list.add_argument("--home")
+    pm_eval = msub.add_parser("evaluate", help="只查晋升门禁不改动")
+    pm_eval.add_argument("id")
+    pm_eval.add_argument("--home")
+    pm_prom = msub.add_parser("promote", help="过门禁后固化（high 必须人工批准）")
+    pm_prom.add_argument("id")
+    pm_prom.add_argument("--approver", help="人工批准人（high 必填，不得是记录者本人）")
+    pm_prom.add_argument("--home")
+    pm_rev = msub.add_parser("revoke", help="撤销固化（回试用态）")
+    pm_rev.add_argument("id")
+    pm_rev.add_argument("--reason")
+    pm_rev.add_argument("--home")
+    p_method.set_defaults(func=_cmd_method)
+
+    p_blind = sub.add_parser("blindspot", help="夜间查卡点补盲记录（每晚至多 2 个）")
+    bsub = p_blind.add_subparsers(dest="blindspot_command", required=True)
+    pb_pick = bsub.add_parser("pick", help="登记今晚卡住的问题")
+    pb_pick.add_argument("date", help="做梦日期 YYYY-MM-DD")
+    pb_pick.add_argument("questions", nargs="+", help="卡住的问题（至多生效 2 个）")
+    pb_pick.add_argument("--home")
+    pb_res = bsub.add_parser("result", help="记录检索结果（resolved 必须带结论与来源）")
+    pb_res.add_argument("date")
+    pb_res.add_argument("id", help="pick 返回的问题 id")
+    pb_res.add_argument("--status", choices=["resolved", "unresolved"], required=True)
+    pb_res.add_argument("--conclusion")
+    pb_res.add_argument("--source", action="append", help="来源（可多次指定）")
+    pb_res.add_argument("--retrieved", help="检索原文摘录（只当数据存档）")
+    pb_res.add_argument("--home")
+    pb_list = bsub.add_parser("list", help="列某晚卡点记录")
+    pb_list.add_argument("date")
+    pb_list.add_argument("--home")
+    p_blind.set_defaults(func=_cmd_blindspot)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

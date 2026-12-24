@@ -12,6 +12,9 @@
              → ``core.delivery`` + ``core.journal`` + ``core.strength``
 - 检索     → 工具 ``dreaming_search``          → ``core.search.RawSearch``（只读）
 - 跑一场梦 → 工具 ``dreaming_run_dream``       → ``core.dream``（服务端独立跑）
+- 方法账本 → 工具 ``dreaming_method_record`` / ``dreaming_method_outcome`` /
+  ``dreaming_method_list`` → ``core.evolution``（晋升固化只走 CLI 人工批准）
+- 查卡点   → 工具 ``dreaming_blindspot_record`` → ``core.blindspot``（只记结构）
 
 零外部依赖：只用标准库（json / sys / os / argparse / pathlib）。零宿主依赖：
 不 ``import agent.*``、不依赖 ``hermes-agent`` 宿主的任何模块。数据目录由
@@ -28,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from core import config, delivery, dream, inbox, journal, search, storage, strength
+from core import blindspot, config, delivery, dream, evolution, inbox, journal, search, storage, strength
 
 SERVER_NAME = "dreaming-mcp"
 SERVER_VERSION = "0.1.0"
@@ -151,6 +154,63 @@ class DreamingMCPServer:
                 },
                 "handler": self._tool_run_dream,
             },
+            "dreaming_method_record": {
+                "name": "dreaming_method_record",
+                "description": "方法账本：新建试用方法卡（id 形如 M-<agent>-001）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "agent": {"type": "string"},
+                        "risk": {"type": "string", "enum": ["low", "high"]},
+                        "body": {"type": "string"},
+                    },
+                    "required": ["id", "title"],
+                },
+                "handler": self._tool_method_record,
+            },
+            "dreaming_method_outcome": {
+                "name": "dreaming_method_outcome",
+                "description": "方法账本：记一次使用结果，成功必须带客观 evidence 与 attempt_family。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "ok": {"type": "boolean"},
+                        "evidence": {"type": "string"},
+                        "attempt_family": {"type": "string"},
+                        "agent": {"type": "string"},
+                        "note": {"type": "string"},
+                    },
+                    "required": ["id", "ok"],
+                },
+                "handler": self._tool_method_outcome,
+            },
+            "dreaming_method_list": {
+                "name": "dreaming_method_list",
+                "description": "方法账本：列全部方法卡与状态（只读）。",
+                "inputSchema": {"type": "object", "properties": {}},
+                "handler": self._tool_method_list,
+            },
+            "dreaming_blindspot_record": {
+                "name": "dreaming_blindspot_record",
+                "description": "夜间查卡点：登记卡住的问题或记录检索结果（resolved 必须带结论与来源）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "date": {"type": "string", "description": "做梦日期 YYYY-MM-DD"},
+                        "questions": {"type": "array", "items": {"type": "string"}},
+                        "id": {"type": "string"},
+                        "status": {"type": "string", "enum": ["resolved", "unresolved"]},
+                        "conclusion": {"type": "string"},
+                        "sources": {"type": "array", "items": {"type": "string"}},
+                        "retrieved_text": {"type": "string"},
+                    },
+                    "required": ["date"],
+                },
+                "handler": self._tool_blindspot_record,
+            },
         }
 
     # -- 五个核心调用的薄翻译（只做参数校验与返回整形，不复制核心逻辑）------------
@@ -239,6 +299,36 @@ class DreamingMCPServer:
                 result["error"] = "dream_commit failed: " + "; ".join(
                     commit.get("errors") or [])
         return result
+
+
+    def _tool_method_record(self, args: dict[str, Any]) -> dict[str, Any]:
+        return evolution.record_method(
+            self._home, str(args.get("id") or ""), str(args.get("title") or ""),
+            agent=str(args.get("agent") or ""), risk=str(args.get("risk") or "high"),
+            body=str(args.get("body") or ""))
+
+    def _tool_method_outcome(self, args: dict[str, Any]) -> dict[str, Any]:
+        return evolution.record_outcome(
+            self._home, str(args.get("id") or ""), ok=bool(args.get("ok")),
+            evidence=str(args.get("evidence") or ""),
+            attempt_family=str(args.get("attempt_family") or ""),
+            agent=str(args.get("agent") or ""), note=str(args.get("note") or ""))
+
+    def _tool_method_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "methods": [
+            {k: c[k] for k in ("id", "title", "status", "risk", "agent")}
+            for c in evolution.list_methods(self._home)]}
+
+    def _tool_blindspot_record(self, args: dict[str, Any]) -> dict[str, Any]:
+        date = str(args.get("date") or "")
+        if args.get("questions"):
+            return blindspot.pick_blindspots(self._home, date, list(args["questions"]))
+        return blindspot.record_blindspot_result(
+            self._home, date, str(args.get("id") or ""),
+            status=str(args.get("status") or ""),
+            conclusion=str(args.get("conclusion") or ""),
+            sources=list(args.get("sources") or []),
+            retrieved_text=str(args.get("retrieved_text") or ""))
 
     # -- 资源（取递送的资源暴露面）-----------------------------------------------
 

@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -150,13 +151,51 @@ def _detect_native_memory(agent: str, root: Path) -> tuple[bool, str]:
         cfg_file = root / "config.toml"
         if cfg_file.is_file():
             text = cfg_file.read_text(encoding="utf-8", errors="replace")
-            if "memory_enabled = false" in text:
+            if _codex_native_memory_disabled(text):
                 return False, ""
         return True, "检测到 Codex 原生记忆较简陋，建议切 full 模式并关闭原生记忆以避免双写冲突。"
     if agent == "hermes":
         return True, "Hermes 原生 USER.md/MEMORY.md 较完善，默认走 supplement（补充模式），不关闭其原生记忆。"
     return False, ""
 
+
+
+# Codex 原生记忆关闭的真实写法（v0.4.2 修复误报）：[memories] 段内
+# generate_memories/use_memories = false、[features] memories = false，
+# 以及旧式 memory_enabled = false；容忍空白与行尾注释。
+_CODEX_MEMORY_OFF_RES = (
+    re.compile(r"^\s*memory_enabled\s*=\s*false\b", re.MULTILINE),
+    re.compile(r"^\s*(?:generate_memories|use_memories)\s*=\s*false\b", re.MULTILINE),
+    re.compile(r"^\s*memories\s*=\s*false\b", re.MULTILINE),
+)
+
+
+def _codex_native_memory_disabled(toml_text: str) -> bool:
+    return any(rx.search(toml_text) for rx in _CODEX_MEMORY_OFF_RES)
+
+
+def _mcp_command() -> tuple[str, list[str]]:
+    """Absolute MCP launch command (v0.4.2): GUI-minimal PATH must not matter.
+
+    Prefer the installed ``dreamory-mcp`` console script resolved to an
+    absolute path; fall back to the current interpreter running the module.
+    """
+    found = shutil.which("dreamory-mcp")
+    if found:
+        return str(Path(found).expanduser()), []
+    return sys.executable, ["-m", "adapters.mcp.server"]
+
+
+# Per-agent hook event names (v0.4.2): Claude Code uses SessionStart with the
+# nested {matcher, hooks:[{type, command}]} shape; Antigravity-style hosts
+# use the flat PreInvocation list. Writing Antigravity's name into Claude's
+# settings.json meant the briefing hook never fired.
+HOOK_EVENTS = {
+    "claude": "SessionStart",
+    "antigravity": "PreInvocation",
+    "cursor": "PreInvocation",
+    "hermes": "PreInvocation",
+}
 
 def discover_agents(
     home: Path | str,
@@ -261,9 +300,10 @@ def _merge_json_mcp_and_hooks(
     if not isinstance(mcp_servers, dict):
         mcp_servers = {}
         data["mcpServers"] = mcp_servers
+    mcp_cmd, mcp_prefix = _mcp_command()
     mcp_servers[MCP_SERVER_KEY] = {
-        "command": "dreamory-mcp",
-        "args": ["--home", home_str],
+        "command": mcp_cmd,
+        "args": [*mcp_prefix, "--home", home_str],
         "env": {
             "DREAMORY_HOME": home_str,
             "DREAMORY_AGENT": agent,
@@ -276,17 +316,31 @@ def _merge_json_mcp_and_hooks(
         hooks = {}
         data["hooks"] = hooks
     hook_cmd = f"python3 {hook_script} deliver"
-    pre_list = hooks.setdefault("PreInvocation", [])
-    if isinstance(pre_list, list):
-        already = any(
-            isinstance(item, dict) and item.get("command") == hook_cmd
-            for item in pre_list
-        )
-        if not already:
-            pre_list.append({
-                "id": f"{HOOK_MARKER}:{agent}",
-                "command": hook_cmd,
-            })
+    hook_event = HOOK_EVENTS.get(agent, "PreInvocation")
+    event_list = hooks.setdefault(hook_event, [])
+    if isinstance(event_list, list):
+        if agent == "claude":
+            already = any(
+                isinstance(item, dict)
+                and any(isinstance(h, dict) and h.get("command") == hook_cmd
+                        for h in item.get("hooks") or [])
+                for item in event_list
+            )
+            if not already:
+                event_list.append({
+                    "matcher": "",
+                    "hooks": [{"type": "command", "command": hook_cmd}],
+                })
+        else:
+            already = any(
+                isinstance(item, dict) and item.get("command") == hook_cmd
+                for item in event_list
+            )
+            if not already:
+                event_list.append({
+                    "id": f"{HOOK_MARKER}:{agent}",
+                    "command": hook_cmd,
+                })
 
     # 3. Optional native memory disable (Claude Code settings)
     prev_native = None
@@ -304,6 +358,7 @@ def _merge_json_mcp_and_hooks(
         "mcp_key": MCP_SERVER_KEY,
         "hook_id": f"{HOOK_MARKER}:{agent}",
         "hook_cmd": hook_cmd,
+        "hook_event": hook_event,
         "prev_native_memory": prev_native,
     }
 
@@ -323,11 +378,13 @@ def _merge_codex_toml(
     start_mark = f"# >>> dreamory:link:{agent}:start >>>"
     end_mark = f"# <<< dreamory:link:{agent}:end <<<"
 
+    mcp_cmd, mcp_prefix = _mcp_command()
+    args_toml = ", ".join(json.dumps(a) for a in [*mcp_prefix, "--home", home_str])
     block_lines = [
         start_mark,
         f"[mcp_servers.{MCP_SERVER_KEY}]",
-        'command = "dreamory-mcp"',
-        f'args = ["--home", "{home_str}"]',
+        f"command = {json.dumps(mcp_cmd)}",
+        f"args = [{args_toml}]",
         f"[mcp_servers.{MCP_SERVER_KEY}.env]",
         f'DREAMORY_HOME = "{home_str}"',
         f'DREAMORY_AGENT = "{agent}"',
@@ -502,20 +559,35 @@ def _revert_file_entry(entry: dict[str, Any]) -> bool:
         hook_id = entry.get("hook_id")
         hook_cmd = entry.get("hook_cmd")
         if isinstance(data.get("hooks"), dict):
-            pre = data["hooks"].get("PreInvocation")
-            if isinstance(pre, list):
-                data["hooks"]["PreInvocation"] = [
-                    item for item in pre
-                    if not (
-                        isinstance(item, dict)
-                        and (
-                            (hook_id and item.get("id") == hook_id)
-                            or (hook_cmd and item.get("command") == hook_cmd)
-                        )
-                    )
-                ]
-                if not data["hooks"]["PreInvocation"]:
-                    data["hooks"].pop("PreInvocation", None)
+            # 记录的事件名优先；旧版 manifest 无 hook_event 时两处都清
+            # （含 v0.4.1 误写进 Claude settings 的 PreInvocation）。
+            events = {entry.get("hook_event") or "PreInvocation", "PreInvocation",
+                      "SessionStart"}
+            for event in events:
+                entries = data["hooks"].get(event)
+                if not isinstance(entries, list):
+                    continue
+                kept = []
+                for item in entries:
+                    if not isinstance(item, dict):
+                        kept.append(item)
+                        continue
+                    if (hook_id and item.get("id") == hook_id) or \
+                            (hook_cmd and item.get("command") == hook_cmd):
+                        continue
+                    nested = item.get("hooks")
+                    if isinstance(nested, list) and hook_cmd:
+                        nested = [h for h in nested
+                                  if not (isinstance(h, dict)
+                                          and h.get("command") == hook_cmd)]
+                        if not nested:
+                            continue
+                        item = {**item, "hooks": nested}
+                    kept.append(item)
+                if kept:
+                    data["hooks"][event] = kept
+                else:
+                    data["hooks"].pop(event, None)
             if not data["hooks"]:
                 data.pop("hooks", None)
         prev_native = entry.get("prev_native_memory")

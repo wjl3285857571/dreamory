@@ -42,6 +42,11 @@ FIVE_TOOLS = {
     "dreaming_search",
     "dreaming_get_delivery",
     "dreaming_run_dream",
+    # v0.4.2 方法账本 + 查卡点
+    "dreaming_method_record",
+    "dreaming_method_outcome",
+    "dreaming_method_list",
+    "dreaming_blindspot_record",
 }
 
 TWO_RESOURCE_URIS = {"dreaming://synthesis", "dreaming://journal"}

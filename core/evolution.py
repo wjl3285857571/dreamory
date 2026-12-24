@@ -1,0 +1,395 @@
+"""Method ledger as a first-class evolution domain (v0.4.2).
+
+Method cards (markdown, one file per method) plus an append-only ledger
+(jsonl events) live under the dreamory home:
+
+- canonical: ``<home>/evolution/methods/*.md`` + ``<home>/evolution/ledger.jsonl``
+- legacy trial layout (read-compatible, never rewritten in place):
+  ``<home>/dreams/evolution/methods/*.md`` and
+  ``<home>/dreaming/evolution/ledger-<agent>.jsonl``
+
+Promotion gates (hard rules, all must hold):
+1. at least ``min_independent_successes`` (default 2) ``used_ok`` events with
+   distinct ``attempt_family`` values (same family counts once);
+2. the most recent success is within ``max_success_age_days`` (default 30);
+3. every counted success carries non-empty objective ``evidence``.
+
+Risk policy: ``low`` methods may auto-solidify only when the config key
+``auto_approve_low_risk`` is explicitly true (public default: false) and the
+solidification is revocable; ``high`` methods always require a human approver
+named by the caller and can never be self-approved by the recording agent.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from .config import load_config
+from .inbox import safe_agent_name
+from .locking import file_lock
+
+EVOLUTION_DIRNAME = "evolution"
+METHODS_DIRNAME = "methods"
+LEDGER_FILENAME = "ledger.jsonl"
+LEGACY_CARDS_RELPATH = ("dreams", "evolution", "methods")
+LEGACY_LEDGER_DIR_RELPATH = ("dreaming", "evolution")
+
+STATUS_TRIAL = "trial"
+STATUS_SOLIDIFIED = "solidified"
+STATUS_REVOKED = "revoked"
+# 试跑期中文状态词兼容
+_STATUS_ALIASES = {"试用": STATUS_TRIAL, "已固化": STATUS_SOLIDIFIED,
+                   "固化": STATUS_SOLIDIFIED, "已撤销": STATUS_REVOKED}
+RISK_LOW = "low"
+RISK_HIGH = "high"
+
+DEFAULT_MIN_INDEPENDENT_SUCCESSES = 2
+DEFAULT_MAX_SUCCESS_AGE_DAYS = 30
+DEFAULT_AUTO_APPROVE_LOW_RISK = False
+
+_CARD_ID_RE = re.compile(r"^M-[A-Za-z0-9][A-Za-z0-9._-]*$")
+_FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now().astimezone()
+
+
+def _now_iso() -> str:
+    return _now().isoformat(timespec="seconds")
+
+
+def _parse_ts(value: Any) -> Optional[datetime.datetime]:
+    try:
+        dt = datetime.datetime.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.astimezone()
+
+
+def evolution_dir(home: Path | str) -> Path:
+    return Path(home) / EVOLUTION_DIRNAME
+
+
+def methods_dir(home: Path | str) -> Path:
+    return evolution_dir(home) / METHODS_DIRNAME
+
+
+def ledger_path(home: Path | str) -> Path:
+    return evolution_dir(home) / LEDGER_FILENAME
+
+
+def _card_dirs(home: Path) -> list[Path]:
+    dirs = [methods_dir(home), home.joinpath(*LEGACY_CARDS_RELPATH)]
+    return [d for d in dirs if d.is_dir()]
+
+
+def _ledger_files(home: Path) -> list[Path]:
+    files: list[Path] = []
+    canonical = ledger_path(home)
+    if canonical.is_file():
+        files.append(canonical)
+    legacy_dir = home.joinpath(*LEGACY_LEDGER_DIR_RELPATH)
+    if legacy_dir.is_dir():
+        files.extend(sorted(legacy_dir.glob("ledger*.jsonl")))
+    return files
+
+
+def _parse_card_text(text: str, fallback_id: str) -> dict[str, Any]:
+    meta: dict[str, str] = {}
+    body = text
+    m = _FRONTMATTER_RE.match(text)
+    if m:
+        for line in m.group(1).splitlines():
+            if ":" in line:
+                key, _, val = line.partition(":")
+                meta[key.strip().lower()] = val.strip().strip("'\"")
+        body = m.group(2)
+    title = meta.get("title", "")
+    if not title:
+        for line in body.splitlines():
+            if line.strip().startswith("#"):
+                title = line.strip().lstrip("#").strip().strip("《》")
+                break
+    # 试跑卡常见写法：标题行或正文里带《标题》/ 状态：试用 / risk: high
+    if not title:
+        tm = re.search(r"《([^》]+)》", text)
+        title = tm.group(1) if tm else fallback_id
+    status_raw = meta.get("status", "")
+    if not status_raw:
+        sm = re.search(r"(?:状态|status)\s*[:：]\s*([^\s，,）)]+)", text)
+        status_raw = sm.group(1) if sm else STATUS_TRIAL
+    status = _STATUS_ALIASES.get(status_raw, status_raw.lower())
+    if status not in (STATUS_TRIAL, STATUS_SOLIDIFIED, STATUS_REVOKED):
+        status = STATUS_TRIAL
+    risk_raw = meta.get("risk", "")
+    if not risk_raw:
+        rm = re.search(r"risk\s*[:：]\s*(low|high)", text, re.IGNORECASE)
+        risk_raw = rm.group(1) if rm else RISK_HIGH
+    risk = risk_raw.lower() if risk_raw.lower() in (RISK_LOW, RISK_HIGH) else RISK_HIGH
+    return {
+        "id": meta.get("id") or fallback_id,
+        "title": title,
+        "status": status,
+        "risk": risk,
+        "agent": meta.get("agent", ""),
+        "created_at": meta.get("created_at", ""),
+        "body": body.strip(),
+    }
+
+
+def list_methods(home: Path | str) -> list[dict[str, Any]]:
+    """All method cards (canonical + legacy dirs; canonical wins on id clash)."""
+    base = Path(home).expanduser()
+    cards: dict[str, dict[str, Any]] = {}
+    for directory in reversed(_card_dirs(base)):
+        for fpath in sorted(directory.glob("*.md")):
+            try:
+                text = fpath.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            card = _parse_card_text(text, fpath.stem)
+            card["path"] = str(fpath)
+            cards[card["id"]] = card
+    events = read_ledger(base)
+    for card in cards.values():
+        card["events"] = [e for e in events if e.get("method_id") == card["id"]]
+        # 账本里的固化/撤销事件是状态正本，覆盖卡面旧状态
+        for e in card["events"]:
+            if e.get("type") == "solidified":
+                card["status"] = STATUS_SOLIDIFIED
+            elif e.get("type") == "revoked":
+                card["status"] = STATUS_REVOKED
+    return sorted(cards.values(), key=lambda c: c["id"])
+
+
+def get_method(home: Path | str, method_id: str) -> Optional[dict[str, Any]]:
+    for card in list_methods(home):
+        if card["id"] == method_id:
+            return card
+    return None
+
+
+def read_ledger(home: Path | str) -> list[dict[str, Any]]:
+    """All ledger events from canonical + legacy files, oldest first. Never raises."""
+    base = Path(home).expanduser()
+    events: list[dict[str, Any]] = []
+    for fpath in _ledger_files(base):
+        try:
+            lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for raw in lines:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            # 试跑流水字段兼容：method/card_id、event/kind、time
+            obj.setdefault("method_id", obj.get("method") or obj.get("card_id") or "")
+            obj.setdefault("type", obj.get("event") or obj.get("kind") or "")
+            obj.setdefault("ts", obj.get("time") or obj.get("timestamp") or "")
+            events.append(obj)
+    events.sort(key=lambda e: str(e.get("ts") or ""))
+    return events
+
+
+def _append_event(home: Path, event: dict[str, Any]) -> dict[str, Any]:
+    target = ledger_path(home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    record = {"v": 1, "ts": _now_iso(), **event}
+    with file_lock(evolution_dir(home) / ".ledger.lock"):
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record
+
+
+def record_method(
+    home: Path | str,
+    method_id: str,
+    title: str,
+    *,
+    agent: str = "",
+    risk: str = RISK_HIGH,
+    body: str = "",
+) -> dict[str, Any]:
+    """Create a trial method card + ``created`` ledger event."""
+    base = Path(home).expanduser()
+    mid = str(method_id or "").strip()
+    if not _CARD_ID_RE.match(mid):
+        return {"ok": False, "error": f"方法 id 须形如 M-<agent>-001，现为 {mid!r}"}
+    if get_method(base, mid) is not None:
+        return {"ok": False, "error": f"方法卡已存在: {mid}（不覆盖）"}
+    risk_norm = risk.lower() if str(risk).lower() in (RISK_LOW, RISK_HIGH) else RISK_HIGH
+    agent_id = safe_agent_name(agent) if agent else ""
+    card_path = methods_dir(base) / f"{mid}.md"
+    card_path.parent.mkdir(parents=True, exist_ok=True)
+    created = _now_iso()
+    text = (
+        "---\n"
+        f"id: {mid}\n"
+        f"title: {title.strip()}\n"
+        f"status: {STATUS_TRIAL}\n"
+        f"risk: {risk_norm}\n"
+        f"agent: {agent_id}\n"
+        f"created_at: {created}\n"
+        "---\n\n"
+        f"# {title.strip()}\n\n{body.strip()}\n"
+    )
+    card_path.write_text(text, encoding="utf-8")
+    _append_event(base, {"type": "created", "method_id": mid, "agent": agent_id,
+                         "risk": risk_norm, "title": title.strip()})
+    return {"ok": True, "method_id": mid, "path": str(card_path), "status": STATUS_TRIAL}
+
+
+def record_outcome(
+    home: Path | str,
+    method_id: str,
+    *,
+    ok: bool,
+    evidence: str = "",
+    attempt_family: str = "",
+    agent: str = "",
+    note: str = "",
+    ts: Optional[str] = None,
+) -> dict[str, Any]:
+    """Append a ``used_ok`` / ``used_fail`` event. Success requires evidence."""
+    base = Path(home).expanduser()
+    if get_method(base, method_id) is None:
+        return {"ok": False, "error": f"方法卡不存在: {method_id}"}
+    if ok and not str(evidence or "").strip():
+        return {"ok": False, "error": "used_ok 必须带客观 evidence（晋升门禁硬要求）"}
+    event = {
+        "type": "used_ok" if ok else "used_fail",
+        "method_id": method_id,
+        "agent": safe_agent_name(agent) if agent else "",
+        "attempt_family": str(attempt_family or "").strip(),
+        "evidence": str(evidence or "").strip(),
+        "note": str(note or "").strip(),
+    }
+    if ts:
+        event["ts"] = ts
+    record = _append_event(base, event)
+    return {"ok": True, "event": record}
+
+
+def evaluate_promotion(
+    home: Path | str,
+    method_id: str,
+    *,
+    now: Optional[datetime.datetime] = None,
+    min_independent_successes: int = DEFAULT_MIN_INDEPENDENT_SUCCESSES,
+    max_success_age_days: int = DEFAULT_MAX_SUCCESS_AGE_DAYS,
+) -> dict[str, Any]:
+    """Check the three promotion gates without changing anything."""
+    base = Path(home).expanduser()
+    card = get_method(base, method_id)
+    if card is None:
+        return {"ok": False, "error": f"方法卡不存在: {method_id}"}
+    successes = [e for e in card["events"] if e.get("type") == "used_ok"]
+    with_evidence = [e for e in successes if str(e.get("evidence") or "").strip()]
+    families = {str(e.get("attempt_family") or f"__nofamily_{i}")
+                for i, e in enumerate(with_evidence)}
+    independent = len(families)
+    latest = max((_parse_ts(e.get("ts")) for e in with_evidence), default=None)
+    reference = now or _now()
+    age_days = (reference - latest).total_seconds() / 86400 if latest else None
+    gates = {
+        "independent_successes": independent,
+        "min_independent_successes": min_independent_successes,
+        "successes_with_evidence": len(with_evidence),
+        "successes_without_evidence": len(successes) - len(with_evidence),
+        "latest_success_at": latest.isoformat(timespec="seconds") if latest else "",
+        "latest_success_age_days": round(age_days, 2) if age_days is not None else None,
+        "max_success_age_days": max_success_age_days,
+    }
+    reasons: list[str] = []
+    if independent < min_independent_successes:
+        reasons.append(f"独立成功 {independent} < {min_independent_successes}（attempt_family 去重后）")
+    if age_days is None:
+        reasons.append("无带证据的成功记录")
+    elif age_days > max_success_age_days:
+        reasons.append(f"最近成功已 {age_days:.1f} 天 > {max_success_age_days} 天")
+    return {
+        "ok": True,
+        "method_id": method_id,
+        "risk": card["risk"],
+        "status": card["status"],
+        "eligible": not reasons,
+        "reasons": reasons,
+        "gates": gates,
+    }
+
+
+def _auto_approve_low_risk(home: Path) -> bool:
+    cfg, err = load_config(home)
+    if err:
+        return DEFAULT_AUTO_APPROVE_LOW_RISK
+    return cfg.get("auto_approve_low_risk") is True
+
+
+def promote_method(
+    home: Path | str,
+    method_id: str,
+    *,
+    approver: str = "",
+    now: Optional[datetime.datetime] = None,
+) -> dict[str, Any]:
+    """Solidify a method when gates pass and the risk policy allows it.
+
+    - high risk: ``approver`` (a human, named by the caller) is mandatory and
+      must differ from the card's recording agent — self-approval is refused.
+    - low risk: auto-solidifies only if config ``auto_approve_low_risk`` is
+      true; otherwise a named approver is required as well.
+    """
+    base = Path(home).expanduser()
+    card = get_method(base, method_id)
+    if card is None:
+        return {"ok": False, "error": f"方法卡不存在: {method_id}"}
+    if card["status"] == STATUS_SOLIDIFIED:
+        return {"ok": False, "error": f"{method_id} 已固化，无需重复晋升"}
+    verdict = evaluate_promotion(base, method_id, now=now)
+    if not verdict.get("eligible"):
+        return {"ok": False, "error": "晋升门禁未过", "reasons": verdict.get("reasons", []),
+                "gates": verdict.get("gates", {})}
+    approver_id = str(approver or "").strip()
+    auto = False
+    if card["risk"] == RISK_HIGH:
+        if not approver_id:
+            return {"ok": False, "error": "high 风险方法必须人工批准（approver 必填），严禁自批"}
+        if card.get("agent") and safe_agent_name(approver_id) == card["agent"]:
+            return {"ok": False, "error": "批准人不得是记录该方法的 agent 本人（严禁自批）"}
+    else:
+        if not approver_id:
+            if not _auto_approve_low_risk(base):
+                return {"ok": False,
+                        "error": "low 风险自动固化未开启（auto_approve_low_risk=false 为公开默认），需人工批准"}
+            auto = True
+    record = _append_event(base, {
+        "type": "solidified", "method_id": method_id,
+        "approver": approver_id or "auto:low-risk",
+        "auto": auto, "gates": verdict["gates"],
+    })
+    return {"ok": True, "method_id": method_id, "status": STATUS_SOLIDIFIED,
+            "auto": auto, "event": record}
+
+
+def revoke_method(home: Path | str, method_id: str, *, reason: str = "") -> dict[str, Any]:
+    """Revoke a solidified method back to trial (solidification is reversible)."""
+    base = Path(home).expanduser()
+    card = get_method(base, method_id)
+    if card is None:
+        return {"ok": False, "error": f"方法卡不存在: {method_id}"}
+    if card["status"] != STATUS_SOLIDIFIED:
+        return {"ok": False, "error": f"{method_id} 当前状态 {card['status']}，非固化态不可撤销"}
+    record = _append_event(base, {"type": "revoked", "method_id": method_id,
+                                  "reason": str(reason or "").strip()})
+    return {"ok": True, "method_id": method_id, "status": STATUS_REVOKED, "event": record}

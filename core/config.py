@@ -46,6 +46,12 @@ DEFAULT_SYNTHESIS_MODE = SYNTHESIS_MODE_UNDERSTANDING
 # 夜间默认做梦时间与漏梦补跑策略（单机推荐方案：03:30 定时 + 唤醒/下次启动后台静默补跑）
 DEFAULT_DREAM_SCHEDULE_TIME = "03:30"
 DEFAULT_CATCHUP_MODE = "background"
+# 方法账本晋升（v0.4.2）：low 风险自动固化默认关（公开默认），high 永远人工批准
+DEFAULT_AUTO_APPROVE_LOW_RISK = False
+DEFAULT_METHOD_MIN_INDEPENDENT_SUCCESSES = 2
+DEFAULT_METHOD_MAX_SUCCESS_AGE_DAYS = 30
+# 夜间查卡点补盲每晚上限
+DEFAULT_BLINDSPOT_MAX_QUESTIONS = 2
 
 
 # 全局默认数据目录名（~/.dreamory）
@@ -123,6 +129,10 @@ def default_config(home: Path | None = None) -> dict:
         "synthesis_mode": DEFAULT_SYNTHESIS_MODE,
         "dream_schedule_time": DEFAULT_DREAM_SCHEDULE_TIME,
         "catchup_mode": DEFAULT_CATCHUP_MODE,
+        "auto_approve_low_risk": DEFAULT_AUTO_APPROVE_LOW_RISK,
+        "method_min_independent_successes": DEFAULT_METHOD_MIN_INDEPENDENT_SUCCESSES,
+        "method_max_success_age_days": DEFAULT_METHOD_MAX_SUCCESS_AGE_DAYS,
+        "blindspot_max_questions": DEFAULT_BLINDSPOT_MAX_QUESTIONS,
     }
 
 

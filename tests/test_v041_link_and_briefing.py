@@ -60,7 +60,13 @@ def test_link_preserves_orca_hooks_and_unlink_zero_residue(tmp_path: Path, monke
     assert "dreamory" in updated["mcpServers"]
     pre_hooks = updated["hooks"]["PreInvocation"]
     assert any(h.get("id") == "orca-hook" for h in pre_hooks)
-    assert any("dreamory-managed-hook" in str(h.get("id")) for h in pre_hooks)
+    # v0.4.2: Claude 自己的事件名 SessionStart（嵌套 matcher/hooks 形状），
+    # 不再误写 Antigravity 的 PreInvocation
+    session_hooks = updated["hooks"]["SessionStart"]
+    assert any(
+        "claude_hook.py" in str(h.get("command"))
+        for entry in session_hooks for h in entry.get("hooks") or []
+    )
     assert updated["autoMemoryEnabled"] is False
 
     # 验证 manifest.json 带 schema_version
@@ -78,6 +84,7 @@ def test_link_preserves_orca_hooks_and_unlink_zero_residue(tmp_path: Path, monke
     assert "dreamory" not in reverted["mcpServers"]
     assert len(reverted["hooks"]["PreInvocation"]) == 1
     assert reverted["hooks"]["PreInvocation"][0]["id"] == "orca-hook"
+    assert "SessionStart" not in reverted["hooks"]
     assert "autoMemoryEnabled" not in reverted
     assert (global_home / "dreams" / "SYNTHESIS.md").is_file()
 
