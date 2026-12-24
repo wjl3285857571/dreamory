@@ -759,3 +759,139 @@ def analyze(home: Path | str, date: str,
                                        material))
     return {"retired_hits": retired_hits, "retire_candidates": candidates,
             "state": state, "state_saved": saved}
+
+
+SYNTHESIS_FILENAME = "SYNTHESIS.md"
+SYNTHESIS_MAX_BYTES = 49152  # 48KB 硬顶，与 core.dream 保持一致
+_SYN_H2_RE = re.compile(r"^## (?!#)(.+?)\s*$")
+_SYN_H3_RE = re.compile(r"^### (?!#)(.+?)\s*$")
+
+
+def _extract_summary_line(body: str, limit: int = 56) -> str:
+    """Extract a concise one-line summary from an entry body for ## 索引."""
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        cleaned = re.sub(r"[*`]", "", line).strip()
+        if len(cleaned) > limit:
+            cleaned = cleaned[:limit].rstrip() + "…"
+        return cleaned
+    return "从冷库复活条目"
+
+
+def _insert_into_synthesis(
+    syn_text: str, name: str, section: str, body: str
+) -> tuple[str, list[str]]:
+    """Insert a retired entry verbatim back into SYNTHESIS.md under ``section``
+    and add its index line under ``## 索引``. Returns ``(new_text, errors)``."""
+    lines = syn_text.splitlines()
+    # 1. Check duplicate H3
+    for ln in lines:
+        m3 = _SYN_H3_RE.match(ln)
+        if m3 and m3.group(1).strip() == name:
+            return syn_text, [f"综合稿已存在同名条目 {name!r}，无法重复复活"]
+
+    # 2. Locate target ## section
+    sec_start = -1
+    sec_end = len(lines)
+    for idx, ln in enumerate(lines):
+        m2 = _SYN_H2_RE.match(ln)
+        if m2 and m2.group(1).strip() == section:
+            sec_start = idx
+            break
+    if sec_start < 0:
+        return syn_text, [f"目标分节 {section!r} 在 SYNTHESIS.md 中不存在，无法原样回迁"]
+    for idx in range(sec_start + 1, len(lines)):
+        if _SYN_H2_RE.match(lines[idx]):
+            sec_end = idx
+            break
+
+    # 3. Insert verbatim entry at end of target section
+    entry_block = ["", f"### {name}"] + body.splitlines()
+    insert_at = sec_end
+    while insert_at > sec_start + 1 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    new_lines = lines[:insert_at] + entry_block + [""] + lines[sec_end:]
+
+    # 4. Add index line under ## 索引 if present and not already listed
+    idx_start = -1
+    idx_end = len(new_lines)
+    for i, ln in enumerate(new_lines):
+        m2 = _SYN_H2_RE.match(ln)
+        if m2 and m2.group(1).strip() == "索引":
+            idx_start = i
+            break
+    if idx_start >= 0:
+        for i in range(idx_start + 1, len(new_lines)):
+            if _SYN_H2_RE.match(new_lines[i]):
+                idx_end = i
+                break
+        already = any(f"**{name}**" in new_lines[i] for i in range(idx_start + 1, idx_end))
+        if not already:
+            summary = _extract_summary_line(body)
+            index_line = f"- **{name}** — {section}｜{summary}"
+            pos = idx_end
+            while pos > idx_start + 1 and not new_lines[pos - 1].strip():
+                pos -= 1
+            new_lines = new_lines[:pos] + [index_line] + new_lines[pos:]
+
+    new_text = "\n".join(new_lines).rstrip() + "\n"
+    size_bytes = len(new_text.encode("utf-8"))
+    if size_bytes > SYNTHESIS_MAX_BYTES:
+        return syn_text, [
+            f"复活后 SYNTHESIS.md 体积 {size_bytes} B 超 48KB 硬顶（{SYNTHESIS_MAX_BYTES} B），已中止写入"
+        ]
+    return new_text, []
+
+
+def revive_retired_entry(
+    home: Path | str,
+    name: str,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Deterministically revive an entry from ``dreams/RETIRED.md`` back into
+    ``dreams/SYNTHESIS.md`` verbatim (zero loss, 48KB checked, reversible).
+    """
+    home_path = Path(home)
+    target_name = str(name or "").strip()
+    if not target_name:
+        return {"ok": False, "error": "条目名不能为空"}
+
+    retired_entries = load_retired_entries(home_path)
+    match = next((e for e in retired_entries if e.get("name") == target_name), None)
+    if match is None:
+        return {"ok": False, "error": f"RETIRED.md 中未找到条目 {target_name!r}"}
+
+    section = str(match.get("section") or "").strip()
+    body = str(match.get("body") or "").strip()
+    if not section or not body:
+        return {"ok": False, "error": f"冷库条目 {target_name!r} 缺少原分节或正文，无法回迁"}
+
+    syn_path = home_path / "dreams" / SYNTHESIS_FILENAME
+    if not syn_path.is_file():
+        return {"ok": False, "error": f"综合稿不存在: {syn_path}"}
+    syn_text = syn_path.read_text(encoding="utf-8")
+
+    new_syn_text, errors = _insert_into_synthesis(syn_text, target_name, section, body)
+    if errors:
+        return {"ok": False, "error": "; ".join(errors), "errors": errors}
+
+    old_retired_text = load_retired_text(home_path)
+    new_retired_text = remove_retired(old_retired_text, target_name)
+
+    if not dry_run:
+        tmp_syn = syn_path.with_suffix(".md.tmp")
+        tmp_syn.write_text(new_syn_text, encoding="utf-8")
+        os.replace(tmp_syn, syn_path)
+        write_retired_text(home_path, new_retired_text)
+        drop_retire_state_entry(home_path, target_name)
+
+    return {
+        "ok": True,
+        "revived": target_name,
+        "section": section,
+        "dry_run": dry_run,
+        "synthesis_bytes": len(new_syn_text.encode("utf-8")),
+    }
