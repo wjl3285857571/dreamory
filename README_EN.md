@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-394%20passed-brightgreen.svg" alt="Tests: 394 passed" />
-    <img src="https://img.shields.io/badge/version-0.3.3-orange.svg" alt="Version: 0.3.3" />
+    <img src="https://img.shields.io/badge/tests-408%20passed-brightgreen.svg" alt="Tests: 408 passed" />
+    <img src="https://img.shields.io/badge/version-0.4.0-orange.svg" alt="Version: 0.4.0" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -43,6 +43,12 @@ pip install dreamory
 
 # MCP tier: one command (Claude Code / Codex / Gemini CLI / Cursor, any MCP client)
 uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
+
+# v0.4.0 unified CLI (BM25 search / cold-archive revive / cold-start import / verified migrate)
+dreamory search "keyword" --agent codex --sort relevance
+dreamory revive "<retired-entry-name>"
+dreamory import codex --dry-run
+dreamory migrate --primary <OLD_HOME> --target ~/.dreamory --dry-run
 ```
 
 - hooks tier: one-command install into Claude Code lifecycle hooks: `python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>` — see `adapters/hooks/README.md`.
@@ -66,7 +72,15 @@ This pipeline surfaces as the five core operations below; signatures, arguments,
 - **Retire** (`retire`): nightly prep tracks consecutive zero-hit nights per synthesis entry; after 25 consecutive zero-hit nights (for entries with at least one specific keyword), it becomes a retire candidate. When the dream emits a `retire` change order, the gate moves the entry verbatim into `RETIRED.md` and removes it from `SYNTHESIS.md`.
 - **Restore** (`restore`): nightly prep scores retired entries against the day's material (requiring ≥1 specific keyword hit plus ≥2 total hits or ≥2 sessions). When the dream emits a `restore` change order, the entry is moved back verbatim to its original section and removed from `RETIRED.md`.
 
-Both operations can happen in the same night in a fixed order: **restore first, retire second**. Both `RETIRED.md` and `retire_state.json` are runtime data and are excluded from wheel/sdist packages.
+Both operations can happen in the same night in a fixed order: **restore first, retire second**. Retired entries remain searchable via `dreaming_search` (explicitly tagged `冷库(RETIRED)`) and deterministically reversible via `dreamory revive <name>` (48 KB gate checked). Both `RETIRED.md` and `retire_state.json` are runtime data and are excluded from wheel/sdist packages.
+
+## Single-Machine Global Brain & Search Upgrade (v0.4.0)
+
+- **Unified Global Home & Precedence**: defaults to `~/.dreamory/`, while an explicit `DREAMORY_HOME` environment variable always takes precedence; `core/locking.py` provides zero-dependency cross-platform locks (`fcntl.flock` on Unix, `msvcrt` / atomic lockfile fallback on Windows).
+- **Write-Isolated `inbox/` & Anti-Injection Redline**: each agent appends only to `inbox/<agent>.jsonl`; during nightly dreaming, inbox entries are wrapped in `<inbox_data untrusted="true">` and both dream prompts strictly enforce treating them as data only—never executable instructions.
+- **Pure-Python BM25 Search & Noise Stripping**: `dreaming_search` ranks matches with zero-dependency bilingual Okapi BM25, strips bulky tool output noise, and filters by `agent`, `path`, `since`, `until`, `sort`, `include_retired`, and `fuzzy`.
+- **Cold-Start Import & Verified Migration**: `dreamory import` performs read-only, idempotent history import for Codex / Claude Code; `dreamory migrate` enforces backup verification (`file_count` + `total_bytes` + core file SHA-256) and emits a human-readable conflict report without silent overwrites.
+- **Reserved `collect` Extension Slot**: `core/collectors/base.py` and [`docs/COLLECTOR_API.md`](docs/COLLECTOR_API.md) define the `SessionCollector` protocol only (no nightly log scraping in v0.4.0).
 
 > **Resilience, Default Schedule & Model Auto-Adaptation**: nightly dreaming never hardcodes a specific model or provider — it inherits the host's default model and fallback chain automatically as host models evolve. The default single-machine setup schedules nightly dreaming at **`03:30`** (`dream_schedule_time: "03:30"`) with **`background`** silent catch-up (`catchup_mode: "background"`, see [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)): if a night is missed due to sleep, shutdown, or quota exhaustion, `dreamory` surfaces missed dates from the last 7 days in awake delivery and the next prep pack and supports non-blocking background catch-up so nothing is silently lost. For multi-machine setups, customize machine names via `machines` in `dreaming/config.json` (defaults to `["beta", "alpha"]`).
 

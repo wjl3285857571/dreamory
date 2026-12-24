@@ -386,3 +386,34 @@ def test_cli_search_and_migrate_dry_run(tmp_path: Path, capsys: pytest.CaptureFi
     out2 = json.loads(capsys.readouterr().out)
     assert out2["ok"] is True
     assert out2["dry_run"] is True
+
+
+def test_migrate_dry_run_emits_conflict_report_without_creating_target(tmp_path: Path) -> None:
+    primary = tmp_path / "p_home"
+    extra = tmp_path / "c_home"
+    target = tmp_path / "should_not_exist"
+    report_dir = tmp_path / "reports"
+    (primary / "dreams").mkdir(parents=True)
+    (extra / "dreams").mkdir(parents=True)
+    (primary / "dreams" / "SYNTHESIS.md").write_text(
+        "# SYNTHESIS\n\n## 四、待决与规划\n\n### 共享规则\n版本 A\n", encoding="utf-8"
+    )
+    (extra / "dreams" / "SYNTHESIS.md").write_text(
+        "# SYNTHESIS\n\n## 四、待决与规划\n\n### 共享规则\n版本 B\n", encoding="utf-8"
+    )
+
+    res = migrate.migrate_home(
+        primary,
+        target,
+        extra_sources=[("codex", extra)],
+        conflict_report_dir=report_dir,
+        dry_run=True,
+    )
+    assert res["ok"] is True
+    assert res["dry_run"] is True
+    assert not target.exists()
+    assert res["has_conflicts"] is True
+    assert res["conflict_count"] == 1
+    assert Path(res["conflict_report"]).is_file()
+    assert "版本 A" in Path(res["conflict_report"]).read_text(encoding="utf-8")
+    assert "版本 B" in Path(res["conflict_report"]).read_text(encoding="utf-8")

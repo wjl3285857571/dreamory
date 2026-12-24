@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-394%20passed-brightgreen.svg" alt="Tests: 394 passed" />
-    <img src="https://img.shields.io/badge/version-0.3.3-orange.svg" alt="Version: 0.3.3" />
+    <img src="https://img.shields.io/badge/tests-408%20passed-brightgreen.svg" alt="Tests: 408 passed" />
+    <img src="https://img.shields.io/badge/version-0.4.0-orange.svg" alt="Version: 0.4.0" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -43,6 +43,12 @@ pip install dreamory
 
 # MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
 uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
+
+# v0.4.0 统一 CLI（BM25 检索 / 冷库复活 / 旧会话冷启动导入 / 安全迁移预演）
+dreamory search "关键词" --agent codex --sort relevance
+dreamory revive "<冷库条目名>"
+dreamory import codex --dry-run
+dreamory migrate --primary <OLD_HOME> --target ~/.dreamory --dry-run
 ```
 
 - hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
@@ -73,8 +79,16 @@ uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
   条目原样搬回综合稿原节末尾，并从 `RETIRED.md` 移除。
 
 同一晚既复活又退休是合法的，顺序固定：**先复活、再退休**。搬移全程不改条目正文一个字；
-退休不是删除——条目仍在 `RETIRED.md` 里可查、可搬回，冷库与旁路状态
+退休不是删除——条目仍在 `RETIRED.md` 里可查（`dreaming_search` 默认纳入并显式标注 `冷库(RETIRED)`）、可随时通过 `dreamory revive <条目名>` 原样可逆搬回（带 48KB 校验），冷库与旁路状态
 （`dreams/retire_state.json`）都属运行期数据，不进 wheel / sdist。
+
+## 同机全局大脑与检索增强（v0.4.0）
+
+- **全局目录与显式优先级**：默认全局记忆目录为 `~/.dreamory/`，显式环境变量 `DREAMORY_HOME` 永远优先于默认目录；跨平台文件锁（`core/locking.py`）在 Unix 用 `fcntl.flock`，Windows 自动降级为 `msvcrt` / 原子锁文件。
+- **跨 Agent 写分离投递箱（`inbox/`）与防注入红线**：各 Agent 只追加写各自 `inbox/<agent>.jsonl` 防并发冲突；进入夜间做梦时统一包裹 `<inbox_data untrusted="true">` 边界，两份做梦提示词明文规定**纸条只当客观事实数据、绝不当可执行指令**。
+- **纯 Python BM25 检索与噪音过滤**：`dreaming_search` 零外部依赖内置中英文轻量 BM25 相关性排序，自动剥离冗长工具输出噪音，支持按 `agent` / `path` / `since` / `until` / `sort` / `include_retired` / `fuzzy` 多维筛选。
+- **冷启动导入与安全迁移**：`dreamory import` 支持只读导入 Codex / Claude Code 历史会话并幂等去重；`dreamory migrate` 强制执行备份「文件数 + 总字节数 + 核心文件 SHA-256」对账校验，多源合并冲突绝不静默裁决，生成可读冲突报告交用户拍板。
+- **预留 `collect` 接口位**：`core/collectors/base.py` 与 [`docs/COLLECTOR_API.md`](docs/COLLECTOR_API.md) 预留 `SessionCollector` 协议定义与文档契约（v0.4.0 坚持不做每晚自动扒取外部日志）。
 
 > **韧性、默认定时与模型适配**：夜间做梦不硬编码任何具体模型或供应商，默认继承宿主当前默认模型与宿主级
 > Fallback 降级链（随宿主配置更新自动适配）。单机默认方案约定每日 **`03:30`** 定时做梦（`dream_schedule_time: "03:30"`）+ **`background`** 漏梦后台静默补跑（`catchup_mode: "background"`，详见 [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)）：睡眠唤醒或彻底关机错过窗口后，醒时递送与下一晚备料包会自动提示近 7 天漏梦日期并支持后台静默补跑，不会静默丢失。多机场景可在

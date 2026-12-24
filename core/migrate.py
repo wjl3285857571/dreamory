@@ -213,6 +213,129 @@ def _merge_jsonl_dedup(src_file: Path, dst_file: Path, *, agent: str = "") -> tu
     return added, skipped
 
 
+def _simulate_jsonl_dedup(
+    src_file: Path,
+    existing_keys: set[str],
+) -> tuple[int, int]:
+    """Read-only simulation of JSONL deduplication against ``existing_keys``."""
+    if not src_file.is_file():
+        return 0, 0
+    seen = set(existing_keys)
+    added = 0
+    skipped = 0
+    for raw in src_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        key = hashlib.sha256(
+            f"{obj.get('ts','')}|{obj.get('type','')}|{obj.get('text','')}|{obj.get('user','')}|{obj.get('assistant','')}".encode("utf-8")
+        ).hexdigest()
+        if key in seen:
+            skipped += 1
+            continue
+        seen.add(key)
+        added += 1
+    return added, skipped
+
+
+def _file_mtime_iso(path: Path) -> str:
+    try:
+        return datetime.datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        return ""
+
+
+def _render_dry_run_report(
+    *,
+    primary: Path,
+    target: Path,
+    planned_backup: Path,
+    precheck: dict[str, Any],
+    merge_stats: dict[str, dict[str, int]],
+    conflicts: list[dict[str, Any]],
+    candidate_entries: list[dict[str, str]],
+) -> str:
+    today = datetime.date.today().isoformat()
+    lines = [
+        f"# dreamory 迁移预演（dry-run）与冲突报告（{today}）",
+        "",
+        "> **只读预演声明**：本次仅执行 `dry-run` 只读扫描，**未创建目标目录、未执行真实迁移、未修改任何源目录或配置文件**。",
+        "",
+        "## 一、备份对账预检（Pre-check）",
+        "",
+        f"- 主源目录：`{primary}`",
+        f"  - 文件总数：`{precheck['primary']['file_count']}`",
+        f"  - 总字节数：`{precheck['primary']['total_bytes']:,}` B",
+        f"  - 计划备份路径：`{planned_backup}`",
+        f"  - 核心文件 SHA-256 基线：",
+    ]
+    for rel, digest in precheck["primary"]["core_sha256"].items():
+        lines.append(f"    - `{rel}`: `{digest[:16]}…`")
+    if not precheck["primary"]["core_sha256"]:
+        lines.append("    - （无匹配核心文件）")
+    for agent_name, info in precheck["extras"].items():
+        lines.extend([
+            f"- 合并源目录（`{agent_name}`）：`{info['path']}`",
+            f"  - 文件总数：`{info['file_count']}`",
+            f"  - 总字节数：`{info['total_bytes']:,}` B",
+        ])
+    lines.extend([
+        f"- 计划目标目录：`{target}`（存在性：`{'已存在' if target.exists() else '尚未创建'}`）",
+        "",
+        "## 二、去重与合并预演统计",
+        "",
+        "| 来源 Agent | raw 新增条数 | raw 去重跳过 | journal 新增条数 | journal 去重跳过 |",
+        "|---|---:|---:|---:|---:|",
+    ])
+    for agent_name, st in merge_stats.items():
+        lines.append(
+            f"| `{agent_name}` | {st['raw_added']} | {st['raw_skipped']} | "
+            f"{st['journal_added']} | {st['journal_skipped']} |"
+        )
+    if not merge_stats:
+        lines.append("| （无额外合并源） | 0 | 0 | 0 | 0 |")
+
+    lines.extend([
+        "",
+        f"## 三、SYNTHESIS 冲突条目（共 {len(conflicts)} 条 · 严禁静默裁决）",
+        "",
+    ])
+    if not conflicts:
+        lines.append("未检测到同名条目正文冲突（0 冲突）。")
+    else:
+        for idx, c in enumerate(conflicts, start=1):
+            lines.extend([
+                f"### 冲突 {idx}：{c['name']}（来源：`{c['source_agent']}`）",
+                "",
+                f"- 主源分节：`{c['primary_section']}`（文件修改时间：`{c.get('primary_mtime') or '未知'}`）",
+                f"- 合并源分节：`{c['secondary_section']}`（文件修改时间：`{c.get('secondary_mtime') or '未知'}`）",
+                "",
+                "#### 主源原文",
+                c["primary_body"] or "（空）",
+                "",
+                f"#### 合并源原文（来自 `{c['source_agent']}`）",
+                c["secondary_body"] or "（空）",
+                "",
+            ])
+
+    if candidate_entries:
+        lines.extend([
+            f"## 四、无冲突的新增候选条目（共 {len(candidate_entries)} 条，真实迁移时将写入对应 inbox 待审）",
+            "",
+        ])
+        for cand in candidate_entries:
+            lines.append(f"- [`{cand['source_agent']}` · {cand['section']}] **{cand['name']}**")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def migrate_home(
     primary_src: Path | str,
     target_home: Path | str,
@@ -241,6 +364,96 @@ def migrate_home(
 
     if dry_run:
         p_count, p_bytes = dir_stats(primary)
+        p_core_sha: dict[str, str] = {}
+        for rel in CORE_VERIFY_RELPATHS:
+            sf = primary / rel
+            if sf.is_file():
+                p_core_sha[rel] = _sha256(sf)
+        extras_precheck: dict[str, dict[str, Any]] = {}
+        for agent_name, ep in extra_list:
+            ec, eb = dir_stats(ep)
+            extras_precheck[agent_name] = {
+                "path": str(ep),
+                "file_count": ec,
+                "total_bytes": eb,
+            }
+        precheck = {
+            "primary": {
+                "path": str(primary),
+                "file_count": p_count,
+                "total_bytes": p_bytes,
+                "core_sha256": p_core_sha,
+            },
+            "extras": extras_precheck,
+        }
+        p_syn_path = primary / "dreams" / "SYNTHESIS.md"
+        p_syn_mtime = _file_mtime_iso(p_syn_path)
+        primary_entries = _parse_synthesis_entries(p_syn_path)
+        sim_merge_stats: dict[str, dict[str, int]] = {}
+        sim_conflicts: list[dict[str, Any]] = []
+        sim_candidates: list[dict[str, str]] = []
+
+        for agent_name, extra_path in extra_list:
+            added_raw = 0
+            skipped_raw = 0
+            for src_raw_dir in (extra_path / "dreaming" / "raw", extra_path / "raw"):
+                if not src_raw_dir.is_dir():
+                    continue
+                for rf in sorted(src_raw_dir.rglob("*.jsonl")):
+                    a, s = _simulate_jsonl_dedup(rf, set())
+                    added_raw += a
+                    skipped_raw += s
+            extra_journal = extra_path / "dreaming" / "journal.jsonl"
+            added_journal, skipped_journal = _simulate_jsonl_dedup(extra_journal, set())
+            sim_merge_stats[agent_name] = {
+                "raw_added": added_raw,
+                "raw_skipped": skipped_raw,
+                "journal_added": added_journal,
+                "journal_skipped": skipped_journal,
+            }
+            e_syn_path = extra_path / "dreams" / "SYNTHESIS.md"
+            e_syn_mtime = _file_mtime_iso(e_syn_path)
+            extra_entries = _parse_synthesis_entries(e_syn_path)
+            for name, sec_info in extra_entries.items():
+                if name in primary_entries:
+                    if primary_entries[name]["body"].strip() != sec_info["body"].strip():
+                        sim_conflicts.append({
+                            "name": name,
+                            "source_agent": agent_name,
+                            "primary_section": primary_entries[name]["section"],
+                            "secondary_section": sec_info["section"],
+                            "primary_mtime": p_syn_mtime,
+                            "secondary_mtime": e_syn_mtime,
+                            "primary_body": primary_entries[name]["body"],
+                            "secondary_body": sec_info["body"],
+                        })
+                else:
+                    sim_candidates.append({
+                        "name": name,
+                        "source_agent": agent_name,
+                        "section": sec_info["section"],
+                    })
+
+        dry_report_path: Optional[str] = None
+        if conflict_report_dir:
+            report_dir = Path(conflict_report_dir).expanduser()
+            report_dir.mkdir(parents=True, exist_ok=True)
+            today = datetime.date.today().isoformat()
+            rpath = report_dir / f"migration-dryrun-report-{today}.md"
+            rpath.write_text(
+                _render_dry_run_report(
+                    primary=primary,
+                    target=target,
+                    planned_backup=primary_backup,
+                    precheck=precheck,
+                    merge_stats=sim_merge_stats,
+                    conflicts=sim_conflicts,
+                    candidate_entries=sim_candidates,
+                ),
+                encoding="utf-8",
+            )
+            dry_report_path = str(rpath)
+
         return {
             "ok": True,
             "dry_run": True,
@@ -249,7 +462,14 @@ def migrate_home(
             "planned_backup": str(primary_backup),
             "primary_file_count": p_count,
             "primary_total_bytes": p_bytes,
+            "backup_precheck": precheck,
             "extra_sources": [(a, str(p)) for a, p in extra_list],
+            "merge_stats": sim_merge_stats,
+            "has_conflicts": len(sim_conflicts) > 0,
+            "conflict_count": len(sim_conflicts),
+            "conflicts": sim_conflicts,
+            "candidate_entries": sim_candidates,
+            "conflict_report": dry_report_path,
         }
 
     # 1. Full backup of primary + verification gate
