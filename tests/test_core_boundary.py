@@ -57,7 +57,8 @@ def test_core_imports_only_stdlib_and_relative():
     stdlib_ok = {
         "__future__", "json", "os", "datetime", "hashlib", "re", "shutil",
         "sqlite3", "threading", "pathlib", "typing", "dataclasses", "sys",
-        "collections", "contextlib", "errno", "fcntl", "math", "msvcrt", "time",
+        "collections", "contextlib", "ctypes", "errno", "fcntl", "math",
+        "msvcrt", "platform", "subprocess", "time",
     }
     offenders: list[str] = []
     for py in _core_py_files():

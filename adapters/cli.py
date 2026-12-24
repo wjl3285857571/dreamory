@@ -14,7 +14,7 @@ import json
 import sys
 from typing import Optional
 
-from core import config, importer, migrate, retire, search
+from core import briefing, config, importer, linker, migrate, retire, search
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
@@ -80,10 +80,51 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_link(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    res = linker.link_agent(
+        home,
+        args.agent,
+        mode=args.mode,
+        disable_native_memory=args.disable_native_memory,
+        override_env=args.override_env,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_unlink(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    res = linker.unlink_agent(home, args.agent, all_agents=args.all)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_discover(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    res = linker.discover_agents(home)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def _cmd_briefing_check(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    res = briefing.check_greeting_gate(
+        home,
+        is_foreground=args.foreground,
+        min_away_hours=args.min_away_hours,
+        idle_stop_seconds=args.idle_stop_seconds,
+        probe_hardware_idle=not args.no_hw_idle,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory",
-        description="dreamory CLI (v0.4.0: search / revive / import / migrate)",
+        description="dreamory CLI (v0.4.1: search / revive / import / migrate / link / unlink / discover / briefing-check)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -122,6 +163,33 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_mig.add_argument("--conflict-dir", help="冲突报告输出目录")
     p_mig.add_argument("--dry-run", action="store_true", help="仅预览统计，不执行复制")
     p_mig.set_defaults(func=_cmd_migrate)
+
+    p_link = sub.add_parser("link", help="无痕接入本机 Agent 到全局目录（记入版本化 manifest.json）")
+    p_link.add_argument("agent", choices=list(linker.SUPPORTED_AGENTS), help="目标 Agent 名")
+    p_link.add_argument("--home", help="目标数据目录（缺省遵循 DREAMORY_HOME > ~/.dreamory）")
+    p_link.add_argument("--mode", choices=["full", "supplement"], help="接入模式（hermes 默认 supplement）")
+    p_link.add_argument("--disable-native-memory", action="store_true", help="关闭 Claude/Codex 简陋原生记忆")
+    p_link.add_argument("--override-env", action="store_true", help="显式允许覆盖 DREAMORY_HOME 环境变量")
+    p_link.add_argument("--dry-run", action="store_true", help="仅检查与提示，不写入外部配置")
+    p_link.set_defaults(func=_cmd_link)
+
+    p_unlink = sub.add_parser("unlink", help="按 manifest.json 无痕卸载接入（不删记忆数据）")
+    p_unlink.add_argument("agent", nargs="?", help="要卸载的 Agent 名（或配合 --all）")
+    p_unlink.add_argument("--all", action="store_true", help="卸载 manifest 中全部已接入 Agent")
+    p_unlink.add_argument("--home", help="数据目录")
+    p_unlink.set_defaults(func=_cmd_unlink)
+
+    p_disc = sub.add_parser("discover", help="只读扫描本机已安装但未接入的新 Agent（仅提醒不修改）")
+    p_disc.add_argument("--home", help="数据目录")
+    p_disc.set_defaults(func=_cmd_discover)
+
+    p_brief = sub.add_parser("briefing-check", help="执行每日简报后台静默门控判定")
+    p_brief.add_argument("--home", help="数据目录")
+    p_brief.add_argument("--foreground", action="store_true", help="宿主当前是否处于前台")
+    p_brief.add_argument("--min-away-hours", type=float, default=briefing.DEFAULT_MIN_AWAY_HOURS)
+    p_brief.add_argument("--idle-stop-seconds", type=float, default=briefing.DEFAULT_IDLE_STOP_SECONDS)
+    p_brief.add_argument("--no-hw-idle", action="store_true", help="跳过硬件键鼠空闲探测")
+    p_brief.set_defaults(func=_cmd_briefing_check)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
