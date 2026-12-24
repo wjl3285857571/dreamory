@@ -1,10 +1,14 @@
-"""Unified CLI entrypoint for dreamory v0.4.0 core operations.
+"""Unified CLI entrypoint for dreamory v0.4.1 operations.
 
-Subcommands in v0.4.0 (strictly scoped; ``link/unlink`` & daily greeting belong to v0.4.1):
+Subcommands:
 - ``dreamory search <query>``   — BM25 + multi-filter read-only search (incl. RETIRED)
 - ``dreamory revive <name>``    — deterministically revive an entry from RETIRED.md
 - ``dreamory import <agent>``   — cold-start import of historical Codex / Claude sessions
 - ``dreamory migrate``          — safe migration to ~/.dreamory with backup verification
+- ``dreamory link <agent>``     — zero-residue additive linking with versioned manifest
+- ``dreamory unlink [agent]``   — clean rollback using manifest.json (keeps memory data)
+- ``dreamory discover``         — read-only scan for unlinked local agents
+- ``dreamory briefing-check``   — silent-gated daily briefing check
 """
 
 from __future__ import annotations

@@ -5,8 +5,8 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-408%20passed-brightgreen.svg" alt="Tests: 408 passed" />
-    <img src="https://img.shields.io/badge/version-0.4.0-orange.svg" alt="Version: 0.4.0" />
+    <img src="https://img.shields.io/badge/tests-415%20passed-brightgreen.svg" alt="Tests: 415 passed" />
+    <img src="https://img.shields.io/badge/version-0.4.1-orange.svg" alt="Version: 0.4.1" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -44,11 +44,15 @@ pip install dreamory
 # MCP 档：一条命令拉起（Claude Code / Codex / Gemini CLI / Cursor 等任意 MCP 客户端）
 uvx --offline --from . dreamory-mcp --home <YOUR_DREAMING_HOME>
 
-# v0.4.0 统一 CLI（BM25 检索 / 冷库复活 / 旧会话冷启动导入 / 安全迁移预演）
+# v0.4.0 / v0.4.1 统一 CLI（检索 / 复活 / 导入 / 迁移 / 无痕接入 / 静默简报门控）
 dreamory search "关键词" --agent codex --sort relevance
 dreamory revive "<冷库条目名>"
 dreamory import codex --dry-run
 dreamory migrate --primary <OLD_HOME> --target ~/.dreamory --dry-run
+dreamory discover
+dreamory link codex --dry-run
+dreamory unlink codex
+dreamory briefing-check --foreground
 ```
 
 - hooks 档：一键安装到 Claude Code 生命周期钩子：`python3 adapters/hooks/install.py --home <YOUR_DREAMING_HOME>`，详见 `adapters/hooks/README.md`。
@@ -89,6 +93,11 @@ dreamory migrate --primary <OLD_HOME> --target ~/.dreamory --dry-run
 - **纯 Python BM25 检索与噪音过滤**：`dreaming_search` 零外部依赖内置中英文轻量 BM25 相关性排序，自动剥离冗长工具输出噪音，支持按 `agent` / `path` / `since` / `until` / `sort` / `include_retired` / `fuzzy` 多维筛选。
 - **冷启动导入与安全迁移**：`dreamory import` 支持只读导入 Codex / Claude Code 历史会话并幂等去重；`dreamory migrate` 强制执行备份「文件数 + 总字节数 + 核心文件 SHA-256」对账校验，多源合并冲突绝不静默裁决，生成可读冲突报告交用户拍板。
 - **预留 `collect` 接口位**：`core/collectors/base.py` 与 [`docs/COLLECTOR_API.md`](docs/COLLECTOR_API.md) 预留 `SessionCollector` 协议定义与文档契约（v0.4.0 坚持不做每晚自动扒取外部日志）。
+
+## 无痕接入与静默每日简报（v0.4.1）
+
+- **无痕多 Agent 接入与卸载（`dreamory link` / `unlink` / `discover`）**：钩子脚本统一收归 `<home>/hooks/`，外部配置仅做追加合并并保留 Orca 等已有 Hook；通过版本化 `<home>/manifest.json`（`schema_version: 1`，兼容回滚旧版 v0）精确记账，支持 `unlink` 零残骸还原且完整保留记忆数据。严守 `DREAMORY_HOME` 显式优先禁止静默覆盖；对 Claude Code / Codex 提供关闭原生简陋记忆引导，对 Hermes 默认走 `supplement` 补充模式；`discover` 仅只读提醒不擅自改写。
+- **静默门控每日简报与跨平台补梦降级**：`core/briefing.py` 提供 6 条通用原语（1 分钟纯静默门控、离开 ≥ 4.5 小时不按零点硬切、硬件键鼠空闲 > 1 小时停刷活跃且支持 macOS / Windows / Linux 降级、覆盖写单一 `greeting_brief.md` + 极简一句话触发、悬着的事强制 `1/2/3` 分条换行、跨平台欠梦先补梦 10 分钟超时降级先发简报）。
 
 > **韧性、默认定时与模型适配**：夜间做梦不硬编码任何具体模型或供应商，默认继承宿主当前默认模型与宿主级
 > Fallback 降级链（随宿主配置更新自动适配）。单机默认方案约定每日 **`03:30`** 定时做梦（`dream_schedule_time: "03:30"`）+ **`background`** 漏梦后台静默补跑（`catchup_mode: "background"`，详见 [`docs/HOOK_SELF_ADAPT.md`](docs/HOOK_SELF_ADAPT.md)）：睡眠唤醒或彻底关机错过窗口后，醒时递送与下一晚备料包会自动提示近 7 天漏梦日期并支持后台静默补跑，不会静默丢失。多机场景可在

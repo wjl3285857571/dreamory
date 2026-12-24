@@ -3,6 +3,20 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.1] - 2026-12-25
+
+### 新增
+
+- **无痕多 Agent 接入与卸载（`dreamory link` / `unlink` / `discover`）**：
+  - `core/linker.py` 新增版本化接入账本 `<home>/manifest.json`（`schema_version: 1`），内置 `migrate_manifest()` 自动兼容解析并无损回滚旧版 v0 清单。
+  - 所有生成的薄钩子脚本统一收归 `<home>/hooks/<agent>_hook.py`；修改 JSON/TOML 外部配置前自动留存 `.bak-dreamory-<ts>` 备份，仅做追加合并，严格保留 Orca 等已有 Hook 与其他第三方 MCP Server。
+  - 严守 `DREAMORY_HOME` 显式优先级红线：`link_agent()` 检测到显式环境变量与目标目录不一致时默认阻断（需显式 `override_env=True` 放行），绝不静默覆盖。
+  - 内置原生记忆冲突检测与引导：对 Claude Code / Codex 提示关闭简陋原生记忆（支持 `--disable-native-memory` 且 `unlink` 自动还原），对 Hermes 默认推荐 `supplement` 补充模式。
+  - `discover_agents()` 严格只读扫描本机已安装但未接入的新 Agent，仅做提醒、不擅自修改外部配置；`unlink_agent()` 按账本精准还原外部配置并清理钩子脚本，完整保留记忆数据。
+- **静默门控每日简报与跨平台补梦降级通用原语**：
+  - `core/briefing.py` 将 6 条实跑定版规则抽象为宿主无关纯标准库原语：① 后台 1 分钟纯静默门控（独立锁 `greeting_gate.lock` 与独立状态 `greeting_sidecar_state.json`，绝不唤醒模型吐已跳过）；② 离开 ≥ 4.5 小时才触发、不按日历零点硬切；③ 硬件键鼠空闲 > 1 小时停止刷新 `last_active_at`（macOS `ioreg HIDIdleTime` / Windows `GetLastInputInfo` / Linux `xprintidle` / 未知平台安全降级）；④ 覆盖写单一 `greeting_brief.md` + 极简一句话触发指令；⑤ 悬着的事强制 `1. / 2. / 3.` 分条换行；⑥ `prepare_briefing_with_catchup()` 欠梦先补梦、超 600s（10 分钟）自动降级先发简报并标注后台继续。
+- **CLI 扩展**：`adapters/cli.py` 新增 `dreamory link` / `unlink` / `discover` / `briefing-check` 子命令。
+
 ## [0.4.0] - 2026-12-24
 
 ### 新增
