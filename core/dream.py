@@ -55,6 +55,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from . import corrections
 from . import config
 from . import reconcile
 from .journal import FORMAT_VERSION, Journal, PEER_JOURNAL_FILENAME, display_ts
@@ -130,7 +131,7 @@ LEVEL_LIGHT = "light"
 LEVEL_MAINTENANCE = "maintenance"
 
 # 综合稿文首索引区：`## 索引` 节在正文之前，一条 `- **<条目名>** — <一行指针>`。
-# 条目名 = 正文 `### ` 小标题原文；索引与正文条目一一对应（增量夜关卡体检用，整份通道不强制，
+# 条目名 = 正文 `### ` 小标题原文；索引与正文条目一一对应（整份与增量共用校验，
 # 旧综合稿在下一次深梦时迁移到新格式）。标题须精确等于「## 索引」——旧稿的
 # 「## 索引（装载先看这 6 行…）」是另一节，不认。
 SYNTHESIS_INDEX_TITLE = "索引"
@@ -152,6 +153,7 @@ CONSOLIDATE_SUFFIX = "-consolidate"
 # repair 台账的合法状态不含这些标记（「只许提名不许结案」）；只查状态列，不看说明列
 REPAIR_CLOSE_MARKERS = ("关闭", "closed", "结案")
 REPAIR_GRADUATE_SECTION = "毕业提名"
+EMPTY_REPAIR = "## 开项（累计 0 条）\n无开项\n\n## 毕业提名\n达标 0 条"
 _REPAIR_COUNT_RE = re.compile(r"(?:第\s*)?(\d+|零|一|二|两|三|四|五|六|七|八|九|十)\s*次")
 _REPAIR_COUNT_WORDS = {
     "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -287,6 +289,7 @@ def _parse_raw_file(path: Path) -> dict[str, Any]:
     except OSError as exc:
         return {"session_id": "", "turns": [], "has_session_end": False,
                 "session_end_ts": "", "bad_lines": 0, "error": repr(exc)}
+    text = corrections.view(path, text)
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -1747,7 +1750,7 @@ def _parse_repair_ledger(text: str) -> Optional[list[tuple[int, str]]]:
       （无「## 开项」小节时，支持直接放在一级标题下的早期版式表）。
     「## 已关」等其它表（表头没有「状态」列）不会被误认。
     """
-    if text.strip() == "## 开项（累计 0 条）\n无开项\n\n## 毕业提名\n达标 0 条":
+    if text.strip() == EMPTY_REPAIR:
         return []
     for table in _markdown_tables(text):
         header = [c.strip() for c in table[0].strip("|").split("|")]

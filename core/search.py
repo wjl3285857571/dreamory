@@ -24,6 +24,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Optional
 
+from . import corrections
 from .inbox import read_inbox, safe_agent_name
 from .retire import load_retired_entries
 from .strength import journal_key  # journal 命中带稳定 key，供强度账记「被用」
@@ -581,6 +582,7 @@ class RawSearch:
             text = fpath.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return out
+        text = corrections.view(fpath, text)
         # 若文件位于 <home>/raw/<agent>/<file>.jsonl，推断默认 agent 名
         inferred_agent = ""
         try:
@@ -630,6 +632,9 @@ class RawSearch:
                     "turn": turn,
                     "field": field,
                 }
+                if "corrected_through" in obj:
+                    item["corrected_through"] = obj["corrected_through"]
+                    item["source_line"] = obj.get("source_line")
                 if rec_agent:
                     item["agent"] = rec_agent
                 if rec_path:
