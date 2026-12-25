@@ -111,6 +111,11 @@ cp <dreams>/SYNTHESIS.md <dreams>/archive/SYNTHESIS-<旧版头部日期>.md
 ]}
 ```
 
+  当引用本轮备料中的原话时，从对应轮次的来源指针行复制 `source_ref`（只取等号后的完整值）。
+  `source_kind` 用 statement（用户明确自述）、quote（转述或引用）、inference（推断）或 unknown。
+  仅有用户消息不能认定是本人经历。无法定位时只保留文字出处，不编造指针。
+  有明确截止日时可附 `valid_until`（YYYY-MM-DD），不要自行猜测期限。
+
   每条必须带 `reason` 与 `source`；只认 `add` / `modify` / `demote` / `retire` / `restore`，
   **没有删除操作**（`retire` 是把条目原样搬进 `dreams/RETIRED.md` 的搬移，不是删除）。
   `demote` 只在正文和索引上加降权标记，不移除条目。代码应用后会对整份综合稿做 48KB、

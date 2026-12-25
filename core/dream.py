@@ -55,7 +55,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from . import corrections
+from . import corrections, search
 from . import config
 from . import reconcile
 from .journal import FORMAT_VERSION, Journal, PEER_JOURNAL_FILENAME, display_ts
@@ -276,7 +276,7 @@ def _iter_raw_files(home: Path) -> list[Path]:
     return sorted(raw_dir.glob("*.jsonl"))
 
 
-def _parse_raw_file(path: Path) -> dict[str, Any]:
+def _parse_raw_file(path: Path, *, refs_date: Optional[str] = None) -> dict[str, Any]:
     """Parse one raw session file. Returns {session_id, turns, has_session_end,
     bad_lines}; turns = [{ts, user, assistant}] in file order (bad lines skipped)."""
     turns: list[dict[str, Any]] = []
@@ -290,6 +290,7 @@ def _parse_raw_file(path: Path) -> dict[str, Any]:
         return {"session_id": "", "turns": [], "has_session_end": False,
                 "session_end_ts": "", "bad_lines": 0, "error": repr(exc)}
     text = corrections.view(path, text)
+    resolver = search.RawSearch(path.parents[2]) if refs_date else None
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -315,6 +316,10 @@ def _parse_raw_file(path: Path) -> dict[str, Any]:
                 "user": str(obj.get("user") or ""),
                 "assistant": str(obj.get("assistant") or ""),
             })
+            if resolver and _local_date(turns[-1]["ts"]) == refs_date:
+                turns[-1]["refs"] = " ".join(
+                    f"{field}={resolver._source_ref(path, line, field)}"
+                    for field in ("user", "assistant") if obj.get(field))
     return {"session_id": session_id or path.stem, "turns": turns,
             "has_session_end": has_session_end, "session_end_ts": session_end_ts,
             "bad_lines": bad, "error": ""}
@@ -349,7 +354,7 @@ def dream_prep(date: Optional[str] = None, home: Optional[Path | str] = None,
 
 
 def _gather_day(home: Path, date: str,
-                dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
+                dream_session_map: Optional[dict[str, str]] = None, *, with_refs: bool = False) -> dict[str, Any]:
     """Parse raw for ``date`` and return merged/deduped material + coverage.
 
     ``{sessions, rows, total_raw_turns, total_raw_chars, kept, kept_chars, dup,
@@ -361,7 +366,7 @@ def _gather_day(home: Path, date: str,
     sessions: list[dict[str, Any]] = []
     excluded_hit: list[str] = []
     for path in _iter_raw_files(home):
-        parsed = _parse_raw_file(path)
+        parsed = _parse_raw_file(path, refs_date=date if with_refs else None)
         sid = parsed["session_id"]
         if sid in excluded_ids:
             excluded_hit.append(sid)
@@ -397,7 +402,7 @@ def _gather_day(home: Path, date: str,
         for t in s["day_turns"]:
             all_turns.append({"ts": t["ts"], "user": t["user"],
                               "assistant": t["assistant"],
-                              "sid": s["session_id"]})
+                              "sid": s["session_id"], "refs": t.get("refs", "")})
     all_turns.sort(key=lambda t: t["ts"])
     seen: set[tuple[str, str]] = set()
     kept: list[dict[str, Any]] = []
@@ -786,7 +791,7 @@ def _save_synthesis_baseline(home: Path, date: str) -> None:
 def _dream_prep(home: Path, date: str,
                 dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
     dreaming_dir = home / "dreaming"
-    g = _gather_day(home, date, dream_session_map)
+    g = _gather_day(home, date, dream_session_map, with_refs=True)
     sessions = g["sessions"]
     rows = g["rows"]
     total_raw_turns = g["total_raw_turns"]
@@ -1123,6 +1128,7 @@ def _render_input(home: Path, date: str, rows: list[tuple[str, int, int]],
         lines += [
             f"## 第 {idx} 轮 · {hhmmss} · [来源: {short}]",
             "",
+            "来源指针 " + t.get("refs", ""),
             "**用户**：",
             t["user"] or "（空）",
             "",
@@ -2156,6 +2162,32 @@ def synthesis_health_errors(text: str, protected_names: Iterable[str] = ()) -> l
     return errors
 
 
+SOURCE_KINDS = ("statement", "quote", "inference", "unknown")
+
+
+def _source_errors(home: Path, ops: list) -> list[str]:
+    """Legacy free-text sources remain readable. Explicit pointers must resolve."""
+    resolver = search.RawSearch(home)
+    for i, op in enumerate(ops, 1):
+        if "valid_until" in op:
+            try:
+                expiry = datetime.date.fromisoformat(op["valid_until"])
+                if expiry.isoformat() != op["valid_until"]:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return [f"ops[{i}] 有效期须为 YYYY-MM-DD"]
+        if "source_ref" not in op and "source_kind" not in op:
+            continue
+        ref = op.get("source_ref")
+        kind = op.get("source_kind", "unknown")
+        if not isinstance(ref, str) or kind not in SOURCE_KINDS:
+            return [f"ops[{i}] 来源字段无效"]
+        match = resolver.trace(ref)
+        if not match["ok"] or (kind == "statement" and match["field"] != "user"):
+            return [f"ops[{i}] 来源缺失或说话人不匹配"]
+    return []
+
+
 def _apply_increment(home: Path, date: str, changes_path: Path,
                      protected_names: Any,
                      *, allow_empty_ops: bool = False) -> tuple[str, Optional[dict[str, Any]], list[str]]:
@@ -2177,6 +2209,9 @@ def _apply_increment(home: Path, date: str, changes_path: Path,
         return "", order, synthesis_health_errors(content.decode("utf-8"), protected_names or ())
     errors = _validate_change_order(order, date, allow_empty_ops=allow_empty_ops)
     if errors or not isinstance(order, dict):
+        return "", None, errors
+    errors = _source_errors(home, order["ops"])
+    if errors:
         return "", None, errors
     if allow_empty_ops and not (order.get("ops") or []):
         return "", order, []

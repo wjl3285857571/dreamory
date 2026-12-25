@@ -161,3 +161,10 @@ dream.dream_register(home, name, session_id)                      # 登记做梦
 `dreamory doctor --home <目录>` 输出本地采集、纠正文件、综合稿、最近七天日记覆盖和方法流水可读性。退出码 0 表示已检查项通过，1 表示异常，2 表示资料不足。检查只看文件，不触发联网、做梦、修复或审批，不证明宿主进程正在运行。轮次计数使用纠正后的本地原文视图。
 
 旧的 raw 范围还包括即时记事和投递箱。从 `dreamory search <关键词> --source turns` 仅查对话，取出一条结果的 source_ref，使用同一数据目录运行 `dreamory trace <source_ref>`。默认只返回该字段的定位信息，显式加 `--show-text` 才展示该字段完整原文。引用绑定相对文件位置、当前记录和字段。记录被改写、纠正或移走后旧引用可能失效。引用仅用于核对，不授予新的读取权限，也不证明陈述属实。当前按需扫描原文，尚不从综合稿自动推断引用关系。
+
+### 宿主配置和长期记忆追溯（开发分支）
+
+- `dreamory doctor --hosts` 额外读取接入清单和当前用户已接入的 Claude、Codex 固定配置文件。仅核对 MCP 命令是否存在且可执行、数据目录参数、部分受管钩子是否缺失或重复。未读取 Hermes 配置，不启动宿主，不验证真实进程与定时任务。Python 3.9/3.10 缺少 tomllib 时，Codex 项返回 unknown。
+- `dreamory trace --entry "条目标题"` 用当前综合稿中的准确标题查询归档变更单。默认仅列日期、操作和定位信息。linked 指最后一次变更记录中的指针可以定位，fragment 只覆盖最近修改的片段。需要看原话时再用返回的 source_ref 执行 `dreamory trace <source_ref> --show-text`。
+- 普通备料为问答字段各提供来源指针。新增或修改条目可在原有 source 之外填写 source_ref、source_kind（statement、quote、inference、unknown）和有明确依据的 valid_until（含当天）。提交端拒绝不存在的显式引用、把助手回答标成用户自述和错误日期。能定位不能证明原话属实，也不能自动区分本人经历与转述。
+- unverified 表示没有可核对的明确引用，expired 只依据显式截止日。content_changed 表示现文与变更单不一致，history_conflict 表示无法顺序重放记录。整份重写也可能造成这两种情况。missing_or_changed 表示原始记录已移走或改变。以上情况只提示复核，不自动删除、降权或重写。旧数据不会自动生成引用。

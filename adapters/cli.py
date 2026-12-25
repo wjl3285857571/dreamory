@@ -1,6 +1,8 @@
 """Unified CLI entrypoint for dreamory v0.4.3 operations.
 
 Subcommands:
+- ``dreamory doctor [--hosts]`` — passive file and host checks
+- ``dreamory trace --entry <title>`` — verify the latest change citation
 - ``dreamory search <query>``   — BM25 + multi-filter read-only search (incl. RETIRED)
 - ``dreamory revive <name>``    — deterministically revive an entry from RETIRED.md
 - ``dreamory import <agent>``   — cold-start import of historical Codex / Claude sessions
@@ -20,17 +22,28 @@ import json
 import sys
 from typing import Optional
 
+from adapters import health
+from core import provenance
 from core import blindspot, briefing, config, diagnostics, evolution, importer, linker, migrate, retire, search
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    report = diagnostics.doctor(config.resolve_home(args.home))
+    home = config.resolve_home(args.home)
+    report = diagnostics.doctor(home)
+    if args.hosts:
+        report["hosts"] = health.check_hosts(home)
+        statuses = {item["status"] for item in report["hosts"].values()} | {report["status"]}
+        report["status"] = "error" if "error" in statuses else "unknown" if "unknown" in statuses else "ok"
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return {"ok": 0, "error": 1, "unknown": 2}[report["status"]]
 
 
 def _cmd_trace(args: argparse.Namespace) -> int:
-    report = search.RawSearch(config.resolve_home(args.home)).trace(args.ref, args.show_text)
+    home = config.resolve_home(args.home)
+    if args.entry is not None:
+        report = provenance.trace_entry(home, args.entry)
+    else:
+        report = search.RawSearch(home).trace(args.ref, args.show_text)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
 
@@ -195,9 +208,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     doctor = sub.add_parser("doctor", help="只读检查本机记忆文件")
     doctor.add_argument("--home")
+    doctor.add_argument("--hosts", action="store_true", help="只读核对已接入的 Codex 和 Claude 配置")
     doctor.set_defaults(func=_cmd_doctor)
     trace = sub.add_parser("trace", help="核对原文检索结果的来源")
-    trace.add_argument("ref", help="原文检索结果中的 source_ref")
+    target = trace.add_mutually_exclusive_group(required=True)
+    target.add_argument("ref", nargs="?", help="原文检索结果中的 source_ref")
+    target.add_argument("--entry", help="按综合稿条目名核对变更来源")
     trace.add_argument("--home")
     trace.add_argument("--show-text", action="store_true", help="显示匹配字段的原文")
     trace.set_defaults(func=_cmd_trace)
@@ -318,6 +334,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_blind.set_defaults(func=_cmd_blindspot)
 
     args = parser.parse_args(argv)
+    if args.command == "trace" and args.entry is not None and args.show_text:
+        parser.error("--show-text requires a raw source_ref")
     return int(args.func(args))
 
 
