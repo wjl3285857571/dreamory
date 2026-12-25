@@ -90,7 +90,7 @@ def _stage_with_ledger(home: Path, prev_ledger: str, stage_ledger: str) -> dict:
     (staging / "diary.md").write_text(f"# {DATE} · 常规夜一\n\n> 轮次 1\n\n今天的事。\n",
                                       encoding="utf-8")
     (staging / "repair.md").write_text(stage_ledger, encoding="utf-8")
-    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n更新后的内容。\n",
+    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n## 索引\n更新后的内容。\n",
                                           encoding="utf-8")
     (home / "dreams").mkdir(parents=True, exist_ok=True)
     old_syn = "# SYNTHESIS 旧版\n内容。\n"
@@ -270,7 +270,7 @@ def _stage_valid(home: Path) -> None:
     (staging / "diary.md").write_text(f"# {DATE} · 常规夜一\n\n> 轮次 1\n\n今天的事。\n",
                                       encoding="utf-8")
     (staging / "repair.md").write_text(STAGE_LEDGER, encoding="utf-8")
-    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n更新后的内容。\n",
+    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n## 索引\n更新后的内容。\n",
                                           encoding="utf-8")
     (home / "dreams").mkdir(parents=True, exist_ok=True)
     old_syn = "# SYNTHESIS 旧版\n内容。\n"
@@ -545,7 +545,7 @@ def test_commit_rejects_oversized_diary(home):
 
 # SYNTHESIS 硬顶 48KB（49,152 B）——恰好 49152 放行，49153 拒收
 def _synthesis_of_size(total_bytes: int) -> str:
-    head = "# SYNTHESIS 新版\n"
+    head = "# SYNTHESIS 新版\n## 索引\n"
     rest = total_bytes - len(head.encode("utf-8"))
     text = head + "字" * (rest // 3) + "x" * (rest % 3)  # 「字」3 B，x 1 B
     assert len(text.encode("utf-8")) == total_bytes

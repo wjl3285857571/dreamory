@@ -304,7 +304,7 @@ def _stage_three(home: Path, date: str = DATE) -> Path:
     (staging / "diary.md").write_text(f"# {date} · 常规夜一\n\n> 轮次 1\n\n今天的事。\n",
                                       encoding="utf-8")
     (staging / "repair.md").write_text(STAGE_LEDGER, encoding="utf-8")
-    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n更新后的内容。\n", encoding="utf-8")
+    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n## 索引\n更新后的内容。\n", encoding="utf-8")
     dreams = home / "dreams"
     old_syn = "# SYNTHESIS 旧版\n内容。\n"
     syn = dreams / "SYNTHESIS.md"

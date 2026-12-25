@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from core import config, delivery, journal, storage, strength
+from core import config, delivery, journal, locking, storage, strength
 
 EVENT_SESSION_START = "SessionStart"
 EVENT_STOP = "Stop"
@@ -60,24 +60,27 @@ def session_start(hook_input: dict[str, Any], home: Path | str) -> str:
 # ---------------------------------------------------------------------------
 # Stop（结束捕获）
 # ---------------------------------------------------------------------------
-def _captured_turns(home: Path, session_id: str) -> int:
-    """该会话 raw 文件里已落盘的 turn 行数（用于去重：Stop 多次触发不重写同一轮）。"""
-    stem = storage.safe_stem(session_id)
-    path = home / "dreaming" / "raw" / (stem + storage.FILENAME_SUFFIX)
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return 0
+def _captured_prefix(path: Path, sid: str, turns: list[tuple[str, str]]) -> int:
+    """Only advance past verified turns, never skip a shifted or truncated prefix."""
     count = 0
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("type") == "turn":
+    try:
+        stream = path.open(encoding="utf-8")
+    except FileNotFoundError:
+        return 0
+    with stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            if not line.endswith("\n"):
+                raise ValueError("incomplete raw record")
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("invalid raw record")
+            if row.get("type") != "turn":
+                continue
+            if (row.get("session_id") != sid or count >= len(turns)
+                    or (row.get("user"), row.get("assistant")) != turns[count]):
+                raise ValueError("capture prefix mismatch")
             count += 1
     return count
 
@@ -100,7 +103,7 @@ def _message_text(message: Any) -> str:
         for block in content:
             if isinstance(block, str):
                 parts.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text" \
+            elif isinstance(block, dict) and block.get("type") in ("text", "input_text", "output_text") \
                     and isinstance(block.get("text"), str):
                 parts.append(block["text"])
         return "\n".join(p for p in parts if p)
@@ -119,9 +122,9 @@ def _role_of(obj: dict[str, Any]) -> str:
 
 
 def extract_turns(lines: list[str]) -> list[tuple[str, str]]:
-    """把 Claude Code transcript JSONL 解析成完整 ``(user, assistant)`` 轮次对。
+    """把 Claude Code 或 Codex transcript JSONL 解析成完整 ``(user, assistant)`` 轮次对。
 
-    容错：跳过无法解析的行与非 user/assistant 消息；文本只取 ``text`` 块、跳过
+    容错：跳过无法解析的行与非 user/assistant 消息；只取文本块、跳过
     tool_use / tool_result / thinking；用户消息与紧随其后的助手消息配对。末尾不完整
     （只有 user 无 assistant）的轮次不产出，留给下次 Stop。
     """
@@ -136,6 +139,22 @@ def extract_turns(lines: list[str]) -> list[tuple[str, str]]:
         except json.JSONDecodeError:
             continue
         if not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "response_item":
+            payload = obj.get("payload")
+            if not isinstance(payload, dict) or payload.get("type") != "message":
+                continue
+            text = _message_text(payload).strip()
+            if not text:
+                continue
+            if payload.get("role") == "user":
+                if text.startswith("# AGENTS.md instructions") and "<INSTRUCTIONS>" in text:
+                    continue
+                pending_user = pending_user + "\n\n" + text if pending_user else text
+            elif (payload.get("role") == "assistant" and pending_user
+                  and payload.get("phase", obj.get("phase")) in (None, "final_answer")):
+                turns.append((pending_user, text))
+                pending_user = None
             continue
         role = _role_of(obj)
         if role == "user":
@@ -165,12 +184,7 @@ def stop(hook_input: dict[str, Any], home: Path | str) -> None:
                 tpath.read_text(encoding="utf-8", errors="replace").splitlines())
         except OSError:
             turns = []
-    st = storage.RawStorage(home)
-    already = _captured_turns(home, sid)
-    for user, assistant in turns[already:]:
-        st.record_turn(sid, user, assistant)
-    end_turns = st.record_session_end(sid)  # 幂等：已写则返回 None
-    journal.Journal(home).record_session_end(sid, end_turns)
+    capture(sid, turns, home, record_end=True)
 
 
 # ---------------------------------------------------------------------------
@@ -219,14 +233,21 @@ def capture(session_id: str, turns: list[tuple[str, str]], home: Path | str,
     home = Path(home)
     sid = str(session_id or "")
     st = storage.RawStorage(home)
-    already = _captured_turns(home, sid)
-    new_turns = turns[already:]
-    for user, assistant in new_turns:
-        st.record_turn(sid, user, assistant)
-    if record_end:
-        end_turns = st.record_session_end(sid)
-        journal.Journal(home).record_session_end(sid, end_turns)
-    return len(new_turns)
+    stem = storage.safe_stem(sid)
+    path = home / "dreaming" / "raw" / (stem + storage.FILENAME_SUFFIX)
+    try:
+        with locking.file_lock(home / "dreaming" / "locks" / (stem + ".capture.lock")):
+            already = _captured_prefix(path, sid, turns)
+            for user, assistant in turns[already:]:
+                st.record_turn(sid, user, assistant)
+            written = _captured_prefix(path, sid, turns) if len(turns) > already else already
+            if record_end and written == len(turns):
+                end_turns = st.record_session_end(sid)
+                journal.Journal(home).record_session_end(sid, end_turns)
+            return written - already
+    except (OSError, ValueError) as exc:
+        st._log_error(f"capture stopped: {type(exc).__name__}; verify transcript prefix and lock")
+        return 0
 
 
 # ---------------------------------------------------------------------------

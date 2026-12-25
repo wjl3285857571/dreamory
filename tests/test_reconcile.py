@@ -147,7 +147,7 @@ def _stage_full(home: Path, *, reconcile_text: str | None = None) -> Path:
     (staging / "diary.md").write_text(f"# {DATE} · 常规夜一\n\n今天的事。\n", encoding="utf-8")
     (staging / "repair.md").write_text(ledger_text("2026-11-29").replace("2026-11-29", DATE),
                                        encoding="utf-8")
-    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n\n## 索引\n\n## 一、\n\n### 条目\n正文。\n",
+    (staging / "SYNTHESIS.md").write_text("# SYNTHESIS 新版\n\n## 索引\n- **条目** — 正文\n\n## 一、\n\n### 条目\n正文。\n",
                                            encoding="utf-8")
     if reconcile_text is not None:
         (staging / RECONCILE_FILENAME).write_text(reconcile_text, encoding="utf-8")

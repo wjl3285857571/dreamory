@@ -327,7 +327,7 @@ def test_increment_rejected_on_deep_dream_night_until_full_commit(home):
     assert any("今晚须走整份" in e and "定量：示例" in e for e in result["errors"]), result
     assert _syn(home) == SAMPLE
 
-    new_full = SAMPLE.replace("正文甲", "正文甲（深梦重写）") if "正文甲" in SAMPLE else SAMPLE + "\n## 九、深梦补记\n\n### 补记\n正文。\n"
+    new_full = SAMPLE.replace("正文甲", "正文甲（深梦重写）") if "正文甲" in SAMPLE else SAMPLE.replace("## 索引\n", "## 索引\n- **补记** — 正文\n") + "\n## 九、深梦补记\n\n### 补记\n正文。\n"
     (home / "dreams" / "archive").mkdir(exist_ok=True)
     _stage(home, synthesis=new_full)
     result = dream_commit(DATE, home=home)

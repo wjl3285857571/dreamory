@@ -143,3 +143,9 @@ dream.dream_register(home, name, session_id)                      # 登记做梦
 - `evaluate_promotion` 只评估，不固化。仅有证据、非空尝试族、有效且不晚于评估时刻的成功可计数。两个独立族，最新成功不超过 30 天（含）。配置 `method_min_independent_successes`、`method_max_success_age_days` 只能收紧门槛。
 - `promote_method` 默认走人工确认。记录者和流水参与者不可自批，人工需要在可信交互终端核实证据并输入方法 ID。仅低风险且显式配置 `auto_approve_low_risk: true` 时可不传批准人。固化后可用 `revoke_method` 撤销，流水保留。
 - `core.blindspot.pick_blindspots(home, date, questions)` 接受 YYYY-MM-DD，每晚最多两个，`blindspot_max_questions` 可降为一个。宿主自行检索，`record_blindspot_result` 记录带来源和结论的 resolved 或 unresolved。原始数据只按资料处理，拼入提示词前用 `render_blindspots_for_dream` 包裹。
+
+## 记忆完整性（开发分支）
+
+- Codex 的 response_item 只接受最终回答和无阶段的兼容消息。连续用户补充合并，跳过指令注入块。Stop 采集保留原文，历史导入仍做搜索清洗。capture 接受完整会话，按会话锁定并核对已存前缀。前缀错位或原始行损坏时停止写入并记录错误，先只读核对，不覆盖历史。
+- 无历史开项时可使用做梦提示词中的精确空账。已有开项仍逐项核验，禁止删除。整份综合稿与增量共用索引检查。
+- 普通增量夜无综合稿变动时，提交 `{"date":"YYYY-MM-DD","ops":[],"no_change":true}`。备料和收口备料在 dream_input 下保存当日综合稿的 SHA-256 基线。提交时核对现行文件，未备料、内容变化、索引异常、深梦到期或台账丢项均拒收。有效无变更仍写日记、台账和变更单，不重写综合稿。摘要用于比对内容，不能鉴别具有同一目录写权限的操作者。

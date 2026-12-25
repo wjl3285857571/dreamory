@@ -104,28 +104,39 @@ def _parse_jsonl_turns(path: Path, agent: str) -> list[dict[str, Any]]:
         # Case 2: Role-based message (Codex response_item / message OR Claude Code user/assistant)
         role = ""
         content: Any = None
+        message = obj
         ts = str(obj.get("timestamp") or obj.get("ts") or "")
 
         if obj.get("type") == "response_item" and isinstance(obj.get("payload"), dict):
             payload = obj["payload"]
             if payload.get("type") == "message":
+                message = payload
                 role = str(payload.get("role") or "").lower()
                 content = payload.get("content")
         elif isinstance(obj.get("message"), dict):
-            msg = obj["message"]
-            role = str(msg.get("role") or obj.get("type") or "").lower()
-            content = msg.get("content")
+            message = obj["message"]
+            role = str(message.get("role") or obj.get("type") or "").lower()
+            content = message.get("content")
         elif obj.get("role") in ("user", "assistant"):
             role = str(obj.get("role")).lower()
             content = obj.get("content")
 
         if role not in ("user", "assistant"):
             continue
+        if agent == "codex" and role == "assistant":
+            if message.get("phase", obj.get("phase")) not in (None, "final_answer"):
+                continue
         text = _extract_text_from_content(content)
         if not text:
             continue
 
         if role == "user":
+            if agent == "codex":
+                if text.startswith("# AGENTS.md instructions") and "<INSTRUCTIONS>" in text:
+                    continue
+                if pending_user:
+                    pending_user += "\n\n" + text
+                    continue
             if pending_user:
                 turns.append({
                     "session_id": session_id,

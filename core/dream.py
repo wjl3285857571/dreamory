@@ -771,6 +771,15 @@ def _check_dream_reflection(dream_path: Path) -> list[str]:
     return errors
 
 
+def _save_synthesis_baseline(home: Path, date: str) -> None:
+    # Keep the baseline outside model-generated staging. Never trust a supplied digest.
+    baseline = home / "dreaming" / DREAM_INPUT_DIRNAME / f"{date}.synthesis.sha256"
+    current = home / "dreams" / SYNTHESIS_FILENAME
+    if current.is_file():
+        baseline.write_text(hashlib.sha256(current.read_bytes()).hexdigest(), encoding="ascii")
+    else:
+        baseline.unlink(missing_ok=True)
+
 def _dream_prep(home: Path, date: str,
                 dream_session_map: Optional[dict[str, str]] = None) -> dict[str, Any]:
     dreaming_dir = home / "dreaming"
@@ -853,6 +862,8 @@ def _dream_prep(home: Path, date: str,
                                       missed_dates, daily_entries,
                                       syn_mode, host_facts_texts),
                        encoding="utf-8")
+
+    _save_synthesis_baseline(home, date)
 
     # -- backfill session_end gaps (phase-4 leftover; idempotent) -------------
     backfilled = _backfill_session_end(home, sessions)
@@ -1449,9 +1460,8 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
                     errors.append(f"整份 SYNTHESIS.md 删除了旧条目: {illegal} → 拒收"
                                   f"（只有已搬进 RETIRED.md 的合法退休才放行）")
 
-        # -- 深梦整份提交 pinned 缺失或被降级 → 整单拒收 --------------------------
-        if protected:
-            errors.extend(_protected_missing_demoted_errors(new_full_text, protected))
+        # 整份稿也必须能作为下一夜的增量基线。
+        errors.extend(synthesis_health_errors(new_full_text, protected))
 
         # -- 校验 3：SYNTHESIS 旧版已归档 -----------------------------------------
         if current_syn.is_file():
@@ -1556,7 +1566,8 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
 
     # -- 更新 section_state.json（实质变化条目状态）----------------------------
     final_syn_path = dreams_dir / SYNTHESIS_FILENAME
-    if final_syn_path.is_file() and (incremental or level != LEVEL_MAINTENANCE):
+    if (final_syn_path.is_file() and not (order or {}).get("no_change")
+            and (incremental or level != LEVEL_MAINTENANCE)):
         final_syn_text = final_syn_path.read_text(encoding="utf-8", errors="replace")
         sec_info = update_section_state(
             home, final_syn_text, date,
@@ -1736,6 +1747,8 @@ def _parse_repair_ledger(text: str) -> Optional[list[tuple[int, str]]]:
       （无「## 开项」小节时，支持直接放在一级标题下的早期版式表）。
     「## 已关」等其它表（表头没有「状态」列）不会被误认。
     """
+    if text.strip() == "## 开项（累计 0 条）\n无开项\n\n## 毕业提名\n达标 0 条":
+        return []
     for table in _markdown_tables(text):
         header = [c.strip() for c in table[0].strip("|").split("|")]
         if not header or header[0] != "#" or "状态" not in header:
@@ -2121,7 +2134,10 @@ def synthesis_health_errors(text: str, protected_names: Iterable[str] = ()) -> l
     size = len(text.encode("utf-8"))
     if size > SYNTHESIS_MAX_BYTES:
         errors.append(f"增量应用后综合稿超硬顶: {size} B > {SYNTHESIS_MAX_BYTES} B")
-    if not any(line.rstrip() == SYNTHESIS_INDEX_HEADING for line in text.splitlines()):
+    index_count = sum(line.rstrip() == SYNTHESIS_INDEX_HEADING for line in text.splitlines())
+    if index_count > 1:
+        errors.append("综合稿索引区重复")
+    if not index_count:
         errors.append(f"增量应用后综合稿缺索引区（没有 {SYNTHESIS_INDEX_HEADING} 节）")
     parsed = parse_synthesis(text)
     idx = [name for name, _p in parsed["index"]]
@@ -2143,6 +2159,19 @@ def _apply_increment(home: Path, date: str, changes_path: Path,
     """增量通道的校验：通道合法 → 变更单合法 → 应用 → 体检。任何一步不过返回错误列表
     （``new_text`` 为空串，现行综合稿不动）。"""
     order = _load_json(changes_path, None, home)
+    if isinstance(order, dict) and "no_change" in order:
+        if order.get("no_change") is not True or order != {"date": date, "ops": [], "no_change": True}:
+            return "", None, ["本日无变更须日期一致、ops 为空且无额外字段"]
+        current = home / "dreams" / SYNTHESIS_FILENAME
+        baseline = home / "dreaming" / DREAM_INPUT_DIRNAME / f"{date}.synthesis.sha256"
+        if not baseline.is_file() or not current.is_file():
+            return "", None, ["无变更缺少备料基线或现行综合稿"]
+        if dream_mode(home, date)["mode"] == "full":
+            return "", None, ["深梦不能用无变更跳过整份提交"]
+        content = current.read_bytes()
+        if hashlib.sha256(content).hexdigest() != baseline.read_text(encoding="ascii"):
+            return "", None, ["备料后综合稿已变化，拒绝无变更提交"]
+        return "", order, synthesis_health_errors(content.decode("utf-8"), protected_names or ())
     errors = _validate_change_order(order, date, allow_empty_ops=allow_empty_ops)
     if errors or not isinstance(order, dict):
         return "", None, errors
@@ -2495,6 +2524,7 @@ def _dream_consolidate(home: Path, date: str) -> dict[str, Any]:
 
     out_path = consolidate_input_path(home, date)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    _save_synthesis_baseline(home, date)
     out_path.write_text(
         _render_consolidate_input(home, date, found, fold, missing, journal_sections,
                                   promos, puc, pcd, pcs, retired_hits, retire_candidates),
