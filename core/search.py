@@ -17,6 +17,7 @@ No threads; pure file read on the caller's thread. Every public method never rai
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import math
 import re
@@ -63,7 +64,7 @@ TOOL_SCHEMA: dict[str, Any] = {
             },
             "source": {
                 "type": "string",
-                "enum": ["all", "synthesis", "raw", "retired"],
+                "enum": ["all", "synthesis", "raw", "turns", "retired"],
                 "description": "可选：检索来源层，all=综合稿+冷库+原文+日志（默认）/ synthesis=仅综合稿 / raw=仅原文与日志 / retired=仅冷库",
             },
             "agent": {
@@ -378,7 +379,7 @@ class RawSearch:
             }
         since_dt = _boundary(since, is_until=False)
         until_dt = _boundary(until, is_until=True)
-        scope = source if source in ("all", "synthesis", "raw", "retired") else "all"
+        scope = source if source in ("all", "synthesis", "raw", "turns", "retired") else "all"
         agent_filter = safe_agent_name(agent) if agent and agent.strip() else None
         path_filter = path.strip().lower() if path and path.strip() else None
         sort_mode = sort if sort in ("relevance", "newest") else "relevance"
@@ -399,7 +400,7 @@ class RawSearch:
                 candidates.append((item, text, 0.85))
 
         # 3) raw（含 dreaming/raw、dreaming/raw-peer、以及新全局 <home>/raw/**/*.jsonl）
-        if scope in ("all", "raw"):
+        if scope in ("all", "raw", "turns"):
             seen_files: set[Path] = set()
             for dirname, kind in RAW_SOURCES:
                 raw_dir = self._dreaming_dir / dirname
@@ -419,6 +420,7 @@ class RawSearch:
                     ):
                         candidates.append((item, text, 1.0))
 
+        if scope in ("all", "raw"):
             # 4) journal + journal-peer
             for filename, kind in JOURNAL_SOURCES:
                 for item, text in self._collect_journal(
@@ -568,6 +570,45 @@ class RawSearch:
             }, haystack))
         return out
 
+    def _source_ref(self, path: Path, line: str, field: str) -> str:
+        relative = path.relative_to(self._home).as_posix()
+        key = json.dumps([relative, line, field], ensure_ascii=False)
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def trace(self, ref: str, show_text: bool = False) -> dict:
+        """Resolve only current records under the same root. Never interpret a ref as a path."""
+        if not re.fullmatch(r"[0-9a-f]{64}", ref):
+            return {"ok": False, "error": "invalid_ref"}
+        roots = [self._dreaming_dir / directory for directory, _ in RAW_SOURCES]
+        for root in roots + [self._global_raw_dir]:
+            if root.is_symlink() or not root.resolve().is_relative_to(self._home.resolve()):
+                continue
+            for path in root.rglob("*.jsonl"):
+                try:
+                    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(self._home.resolve()):
+                        continue
+                    text = corrections.view(path, path.read_text(encoding="utf-8"))
+                    for position, line in enumerate(text.splitlines(), 1):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        for field in ("user", "assistant"):
+                            if self._source_ref(path, line, field) != ref:
+                                continue
+                            row = json.loads(line)
+                            if not isinstance(row, dict) or row.get("type") != "turn":
+                                continue
+                            result = {k: row[k] for k in ("turn", "ts", "agent", "source_line",
+                                                         "corrected_through") if k in row}
+                            result.update(ok=True, field=field, source_ref=ref, view_line=position)
+                            result.setdefault("turn", None)
+                            if show_text:
+                                result["text"] = row.get(field, "")
+                            return result
+                except (OSError, ValueError, RuntimeError):
+                    continue
+        return {"ok": False, "error": "missing_or_changed"}
+
     def _collect_raw(
         self,
         fpath: Path,
@@ -632,6 +673,7 @@ class RawSearch:
                     "turn": turn,
                     "field": field,
                 }
+                item["source_ref"] = self._source_ref(fpath, line, field)
                 if "corrected_through" in obj:
                     item["corrected_through"] = obj["corrected_through"]
                     item["source_line"] = obj.get("source_line")

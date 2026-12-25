@@ -20,7 +20,19 @@ import json
 import sys
 from typing import Optional
 
-from core import blindspot, briefing, config, evolution, importer, linker, migrate, retire, search
+from core import blindspot, briefing, config, diagnostics, evolution, importer, linker, migrate, retire, search
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    report = diagnostics.doctor(config.resolve_home(args.home))
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return {"ok": 0, "error": 1, "unknown": 2}[report["status"]]
+
+
+def _cmd_trace(args: argparse.Namespace) -> int:
+    report = search.RawSearch(config.resolve_home(args.home)).trace(args.ref, args.show_text)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["ok"] else 1
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
@@ -181,10 +193,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    doctor = sub.add_parser("doctor", help="只读检查本机记忆文件")
+    doctor.add_argument("--home")
+    doctor.set_defaults(func=_cmd_doctor)
+    trace = sub.add_parser("trace", help="核对原文检索结果的来源")
+    trace.add_argument("ref", help="原文检索结果中的 source_ref")
+    trace.add_argument("--home")
+    trace.add_argument("--show-text", action="store_true", help="显示匹配字段的原文")
+    trace.set_defaults(func=_cmd_trace)
+
     p_search = sub.add_parser("search", help="BM25 + 多维筛选只读检索（含冷库）")
     p_search.add_argument("query", help="检索关键词或自然语言")
     p_search.add_argument("--home", help="数据目录（缺省按 DREAMORY_HOME > ~/.dreamory）")
-    p_search.add_argument("--source", choices=["all", "synthesis", "raw", "retired"], default="all")
+    p_search.add_argument("--source", choices=["all", "synthesis", "raw", "turns", "retired"], default="all")
     p_search.add_argument("--agent", help="按来源 Agent 筛选")
     p_search.add_argument("--path", help="按项目路径子串筛选")
     p_search.add_argument("--since", help="起始时间")

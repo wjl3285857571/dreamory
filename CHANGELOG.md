@@ -3,6 +3,10 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 未发布
+
+- 新增只读 doctor 文件检查和原文 trace 核对。原文检索结果包含 source_ref，默认追溯不打印问答正文。
+
 ## [0.4.3] - 2026-12-26
 
 - 可通过独立纠正文件补录已复核的历史轮次，检索和做梦共用纠正结果，保留原文及采集计数。
