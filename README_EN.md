@@ -5,7 +5,7 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-415%20passed-brightgreen.svg" alt="Tests: 415 passed" />
+    <img src="https://img.shields.io/badge/tests-444%20passed-brightgreen.svg" alt="Tests: 444 passed" />
     <img src="https://img.shields.io/badge/version-0.4.2-orange.svg" alt="Version: 0.4.2" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
@@ -92,6 +92,8 @@ Both operations can happen in the same night in a fixed order: **restore first, 
 - **Silent-Gated Daily Briefing & Catch-Up Primitives**: `core/briefing.py` ships 6 host-agnostic rules (1-minute silent gate, 4.5-hour away threshold without midnight cutoff, >1-hour hardware idle freeze with macOS / Windows / Linux fallback, single overwritten `greeting_brief.md` + minimal one-line trigger prompt, numbered `1/2/3` open items, and 10-minute timeout degradation for missed-dream catch-up).
 
 ## Method Ledger & Nightly Blind-Spot Research (v0.4.2)
+
+Specify the recorder with `--agent`. Each success needs a nonempty `--attempt-family` and verifiable `--evidence`. Reuse the family for retries. Reviewers must verify the evidence itself. For manual approval an independent reviewer runs `dreamory method promote M-demo-001 --approver reviewer` in a trusted terminal and types the full method ID. A name or piped input alone cannot approve a method. Terminal confirmation does not authenticate an OS identity. Keep approval terminals outside agent control.
 
 - **Method ledger in the evolution domain (`core/evolution.py`)**: method cards (`<home>/evolution/methods/*.md`) and the append-only ledger (`<home>/evolution/ledger.jsonl`) are first-class; the legacy trial layout (`dreams/evolution/methods/` + `dreaming/evolution/ledger-<agent>.jsonl`) is read losslessly. Promotion requires all three gates: at least 2 independent successes (deduplicated by `attempt_family`), latest success within 30 days, and objective `evidence` on every counted success. `low`-risk methods auto-solidify only when `auto_approve_low_risk: true` (public default `false`) and stay revocable; `high`-risk methods always need a human approver and can never be self-approved. CLI: `dreamory method record/outcome/list/evaluate/promote/revoke`; MCP: `dreaming_method_record/outcome/list` (solidification stays CLI + human approval).
 - **Nightly blind-spot research (`core/blindspot.py`)**: at most 1-2 stuck questions per night are registered for outside research; conclusions must carry sources, and "unresolved" is recorded honestly when nothing solid is found. Retrieved text is wrapped in `<blindspot_data untrusted="true">` — data, never instructions. Zero dependencies and no bundled search SDK: structure and records only, retrieval channel is the host's. CLI: `dreamory blindspot pick/result/list`; MCP: `dreaming_blindspot_record`.

@@ -159,6 +159,8 @@ def _cmd_method(args: argparse.Namespace) -> int:
 
 def _cmd_blindspot(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
+    if not blindspot.valid_date(args.date):
+        return _emit({"ok": False, "error": "日期须为 YYYY-MM-DD"})
     if args.blindspot_command == "pick":
         return _emit(blindspot.pick_blindspots(home, args.date, args.questions))
     if args.blindspot_command == "result":
@@ -248,7 +250,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     pm_rec = msub.add_parser("record", help="新建试用方法卡")
     pm_rec.add_argument("id", help="方法 id，形如 M-<agent>-001")
     pm_rec.add_argument("title", help="方法标题")
-    pm_rec.add_argument("--agent", help="记录者 agent 名")
+    pm_rec.add_argument("--agent", required=True, help="记录者 agent 名")
     pm_rec.add_argument("--risk", choices=["low", "high"], default="high")
     pm_rec.add_argument("--body", help="方法正文（步骤/适用条件）")
     pm_rec.add_argument("--home", help="数据目录")
@@ -267,7 +269,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     pm_eval.add_argument("--home")
     pm_prom = msub.add_parser("promote", help="过门禁后固化（high 必须人工批准）")
     pm_prom.add_argument("id")
-    pm_prom.add_argument("--approver", help="人工批准人（high 必填，不得是记录者本人）")
+    pm_prom.add_argument("--approver", help="人工批准人（high 必填，须独立人员在终端确认方法 ID）")
     pm_prom.add_argument("--home")
     pm_rev = msub.add_parser("revoke", help="撤销固化（回试用态）")
     pm_rev.add_argument("id")

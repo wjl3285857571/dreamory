@@ -160,18 +160,20 @@ def _detect_native_memory(agent: str, root: Path) -> tuple[bool, str]:
 
 
 
-# Codex 原生记忆关闭的真实写法（v0.4.2 修复误报）：[memories] 段内
-# generate_memories/use_memories = false、[features] memories = false，
-# 以及旧式 memory_enabled = false；容忍空白与行尾注释。
-_CODEX_MEMORY_OFF_RES = (
-    re.compile(r"^\s*memory_enabled\s*=\s*false\b", re.MULTILINE),
-    re.compile(r"^\s*(?:generate_memories|use_memories)\s*=\s*false\b", re.MULTILINE),
-    re.compile(r"^\s*memories\s*=\s*false\b", re.MULTILINE),
-)
-
-
 def _codex_native_memory_disabled(toml_text: str) -> bool:
-    return any(rx.search(toml_text) for rx in _CODEX_MEMORY_OFF_RES)
+    """Only a master switch or both disabled memory operations mean fully off."""
+    section = ""
+    disabled = set()
+    for line in toml_text.splitlines():
+        line = line.partition("#")[0].strip()
+        if line.startswith("["):
+            section = line
+        elif "=" in line:
+            name, value = line.split("=", 1)
+            if value.strip() == "false":
+                disabled.add((section, name.strip()))
+    return (("", "memory_enabled") in disabled or ("[features]", "memories") in disabled
+            or {("[memories]", "generate_memories"), ("[memories]", "use_memories")} <= disabled)
 
 
 def _mcp_command() -> tuple[str, list[str]]:
@@ -182,8 +184,8 @@ def _mcp_command() -> tuple[str, list[str]]:
     """
     found = shutil.which("dreamory-mcp")
     if found:
-        return str(Path(found).expanduser()), []
-    return sys.executable, ["-m", "adapters.mcp.server"]
+        return str(Path(found).absolute()), []
+    return sys.executable, ["-m", "adapters.mcp"]
 
 
 # Per-agent hook event names (v0.4.2): Claude Code uses SessionStart with the
@@ -317,6 +319,13 @@ def _merge_json_mcp_and_hooks(
         data["hooks"] = hooks
     hook_cmd = f"python3 {hook_script} deliver"
     hook_event = HOOK_EVENTS.get(agent, "PreInvocation")
+    if agent == "claude" and isinstance(hooks.get("PreInvocation"), list):
+        legacy = [item for item in hooks["PreInvocation"]
+                  if not (isinstance(item, dict) and item.get("id") == f"{HOOK_MARKER}:claude")]
+        if legacy:
+            hooks["PreInvocation"] = legacy
+        else:
+            del hooks["PreInvocation"]
     event_list = hooks.setdefault(hook_event, [])
     if isinstance(event_list, list):
         if agent == "claude":
@@ -386,7 +395,7 @@ def _merge_codex_toml(
         f"command = {json.dumps(mcp_cmd)}",
         f"args = [{args_toml}]",
         f"[mcp_servers.{MCP_SERVER_KEY}.env]",
-        f'DREAMORY_HOME = "{home_str}"',
+        f"DREAMORY_HOME = {json.dumps(home_str)}",
         f'DREAMORY_AGENT = "{agent}"',
     ]
     if disable_native:
@@ -399,7 +408,7 @@ def _merge_codex_toml(
         re.DOTALL,
     )
     if pattern.search(text):
-        new_text = pattern.sub(block, text)
+        new_text = pattern.sub(lambda _: block, text)
     else:
         sep = "\n" if text and not text.endswith("\n") else ""
         new_text = text + sep + ("\n" if text else "") + block

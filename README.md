@@ -5,7 +5,7 @@
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
-    <img src="https://img.shields.io/badge/tests-415%20passed-brightgreen.svg" alt="Tests: 415 passed" />
+    <img src="https://img.shields.io/badge/tests-444%20passed-brightgreen.svg" alt="Tests: 444 passed" />
     <img src="https://img.shields.io/badge/version-0.4.2-orange.svg" alt="Version: 0.4.2" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
@@ -103,6 +103,8 @@ dreamory blindspot pick 2026-12-25 "卡住的问题"
 - **静默门控每日简报与跨平台补梦降级**：`core/briefing.py` 提供 6 条通用原语（1 分钟纯静默门控、离开 ≥ 4.5 小时不按零点硬切、硬件键鼠空闲 > 1 小时停刷活跃且支持 macOS / Windows / Linux 降级、覆盖写单一 `greeting_brief.md` + 极简一句话触发、悬着的事强制 `1/2/3` 分条换行、跨平台欠梦先补梦 10 分钟超时降级先发简报）。
 
 ## 方法账本与夜间查卡点（v0.4.2）
+
+建卡时用 `--agent` 指定记录者。每次成功都要提供非空的 `--attempt-family` 和可核验的 `--evidence`，重试沿用同一族。系统检查证据字段，真实性由审批人核实。人工固化时，由独立人员在可信终端运行 `dreamory method promote M-demo-001 --approver reviewer` 并输入完整方法 ID。禁止代批，管道输入和单独传姓名无效。终端确认不能替代操作系统身份隔离，请勿授予自动化执行者审批终端控制权。
 
 - **方法账本并入 evolution 域（`core/evolution.py`）**：方法卡（`<home>/evolution/methods/*.md`）与记账流水（`<home>/evolution/ledger.jsonl`）成为一等公民，试跑期旧布局（`dreams/evolution/methods/` + `dreaming/evolution/ledger-<agent>.jsonl`）无损兼容读入。晋升门禁三条全过才可固化：独立成功 ≥ 2（`attempt_family` 去重）+ 最近成功 ≤ 30 天 + 每次成功带客观 `evidence`。`low` 风险仅在配置 `auto_approve_low_risk: true` 时自动固化（公开默认 `false`）且可撤销；`high` 风险必须人工批准、严禁记录者自批。CLI：`dreamory method record/outcome/list/evaluate/promote/revoke`；MCP：`dreaming_method_record/outcome/list`（固化只走 CLI 人工批准）。
 - **夜间查卡点补盲（`core/blindspot.py`）**：做梦时每晚至多挑 1–2 个卡住的问题登记检索任务，结论必须带来源、查不到如实记「未解决」；检索材料以 `<blindspot_data untrusted="true">` 包裹，只当数据不当指令。零依赖、不内置搜索 SDK，只做结构与记录层，检索通道由宿主自备。CLI：`dreamory blindspot pick/result/list`；MCP：`dreaming_blindspot_record`。

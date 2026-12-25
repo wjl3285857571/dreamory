@@ -34,7 +34,7 @@ from typing import Any, Callable, Optional
 from core import blindspot, config, delivery, dream, evolution, inbox, journal, search, storage, strength
 
 SERVER_NAME = "dreaming-mcp"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.4.2"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 # 已知协议版本：客户端请求的版本在这些里就回显，否则回退默认值。
 _SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
@@ -83,7 +83,7 @@ class DreamingMCPServer:
         self._strength = strength.StrengthLedger(self._home)
         self._tools = self._build_tools()
 
-    # -- 工具注册表（五个核心能力 → 五个工具）------------------------------------
+    # -- 工具注册表（五个核心工具 + 方法账本与补盲）------------------------------------
 
     def _build_tools(self) -> dict[str, dict[str, Any]]:
         return {
@@ -166,7 +166,7 @@ class DreamingMCPServer:
                         "risk": {"type": "string", "enum": ["low", "high"]},
                         "body": {"type": "string"},
                     },
-                    "required": ["id", "title"],
+                    "required": ["id", "title", "agent"],
                 },
                 "handler": self._tool_method_record,
             },
@@ -304,15 +304,15 @@ class DreamingMCPServer:
     def _tool_method_record(self, args: dict[str, Any]) -> dict[str, Any]:
         return evolution.record_method(
             self._home, str(args.get("id") or ""), str(args.get("title") or ""),
-            agent=str(args.get("agent") or ""), risk=str(args.get("risk") or "high"),
+            agent=inbox.current_agent_name() or str(args.get("agent") or ""), risk=str(args.get("risk") or "high"),
             body=str(args.get("body") or ""))
 
     def _tool_method_outcome(self, args: dict[str, Any]) -> dict[str, Any]:
         return evolution.record_outcome(
-            self._home, str(args.get("id") or ""), ok=bool(args.get("ok")),
-            evidence=str(args.get("evidence") or ""),
-            attempt_family=str(args.get("attempt_family") or ""),
-            agent=str(args.get("agent") or ""), note=str(args.get("note") or ""))
+            self._home, str(args.get("id") or ""), ok=args.get("ok"),
+            evidence=args.get("evidence", ""),
+            attempt_family=args.get("attempt_family", ""),
+            agent=inbox.current_agent_name() or str(args.get("agent") or ""), note=str(args.get("note") or ""))
 
     def _tool_method_list(self, args: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "methods": [
@@ -322,12 +322,12 @@ class DreamingMCPServer:
     def _tool_blindspot_record(self, args: dict[str, Any]) -> dict[str, Any]:
         date = str(args.get("date") or "")
         if args.get("questions"):
-            return blindspot.pick_blindspots(self._home, date, list(args["questions"]))
+            return blindspot.pick_blindspots(self._home, date, args["questions"])
         return blindspot.record_blindspot_result(
             self._home, date, str(args.get("id") or ""),
             status=str(args.get("status") or ""),
-            conclusion=str(args.get("conclusion") or ""),
-            sources=list(args.get("sources") or []),
+            conclusion=args.get("conclusion", ""),
+            sources=args.get("sources"),
             retrieved_text=str(args.get("retrieved_text") or ""))
 
     # -- 资源（取递送的资源暴露面）-----------------------------------------------

@@ -3,7 +3,7 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.4.2] - 2026-12-25
+## [0.4.2] - 未发布
 
 ### 新增
 
@@ -11,17 +11,18 @@
   - 方法卡 `<home>/evolution/methods/*.md` + 记账流水 `<home>/evolution/ledger.jsonl` 成为一等公民；试跑期旧布局（`dreams/evolution/methods/`、`dreaming/evolution/ledger-<agent>.jsonl`，含中文状态词与《标题》写法）无损兼容读入，旧文件不原地改写。
   - 晋升门禁三条全过才可固化：独立成功 ≥ 2（`attempt_family` 去重）+ 最近成功 ≤ 30 天 + 每次成功带客观 `evidence`（`used_ok` 无证据直接拒记）。
   - 风险策略：`low` 仅在配置 `auto_approve_low_risk: true` 时自动固化（公开默认 `false`）且可撤销（`revoke`）；`high` 必须人工批准、批准人不得是记录者本人，严禁自批。
+  - 兼容旧流水的 `id/event` 字段并跳过模板。缺少独立尝试标识或证据、无效和未来时间不计入晋升。建卡指定记录者，手动批准需交互式终端核对方法 ID，不能只传批准人姓名。
   - 接口：CLI `dreamory method record/outcome/list/evaluate/promote/revoke`；MCP `dreaming_method_record/outcome/list`（固化只走 CLI 人工批准，不暴露给模型自批）。
 - **夜间查卡点补盲结构层（`core/blindspot.py`）**：
-  - 每晚至多登记 2 个卡住的问题（硬上限、幂等），记录落 `<home>/dreaming/blindspots/<date>.jsonl`；`resolved` 必须带结论与至少一个来源，查不到如实记 `unresolved`。
+  - 校验日期后每晚至多登记 2 个卡住的问题（同批去重、并发加锁、幂等），记录落 `<home>/dreaming/blindspots/<date>.jsonl`；`resolved` 必须带结论与至少一个来源，查不到如实记 `unresolved`。
   - 检索材料以 `<blindspot_data untrusted="true">` 包裹渲染并中和闭合标签，只当数据不当指令；两份做梦提示词同步写入查卡点红线。
   - 零依赖、不内置搜索 SDK，只做结构与记录层；CLI `dreamory blindspot pick/result/list`，MCP `dreaming_blindspot_record`。
 
 ### 修复
 
 - **Claude Hook 事件名**：`link claude` 改写 Claude Code 自己的 `SessionStart` 事件与嵌套 `{matcher, hooks:[{type, command}]}` 形状（此前误用 Antigravity 的 `PreInvocation` 平铺形状，简报钩子触发不到）；manifest 记录 `hook_event`，`unlink` 同时清理旧版误写的 `PreInvocation` 条目。
-- **Codex 原生记忆检测误报**：认对 `[memories] generate_memories/use_memories = false`、`[features] memories = false` 与旧式 `memory_enabled = false`（容忍空白/行尾注释，注释行不误判）。
-- **Codex 命令绝对路径**：接入写入的 MCP 命令改为绝对路径（优先解析已安装的 `dreamory-mcp`，否则当前解释器 `-m adapters.mcp.server`），GUI 极简 PATH 下可拉起；JSON 接入同步。
+- **Codex 原生记忆检测误报**：认对 `[memories]` 中同时关闭的 `generate_memories` 和 `use_memories`、`[features] memories = false` 与旧式 `memory_enabled = false`（容忍空白/行尾注释，注释行不误判）。
+- **Codex 命令绝对路径**：接入写入的 MCP 命令改为绝对路径（优先解析已安装的 `dreamory-mcp`，否则当前解释器 `-m adapters.mcp`），GUI 极简 PATH 下可拉起；JSON 接入同步。
 
 ## [0.4.1] - 2026-12-25
 

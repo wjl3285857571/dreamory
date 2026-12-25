@@ -26,6 +26,10 @@ python -m adapters.mcp --home <YOUR_DREAMING_HOME>
 | 取递送 | 资源 + 工具 | `dreaming://synthesis` / `dreaming://journal`、`dreaming_get_delivery` | `core.delivery` + `core.journal` + `core.strength` |
 | 检索 | 工具 | `dreaming_search` | `core.search.RawSearch`（只读） |
 | 跑一场梦 | 工具 | `dreaming_run_dream` | `core.dream`（服务端独立跑 prep/commit） |
+| 方法卡 | 工具 | `dreaming_method_record` / `dreaming_method_outcome` / `dreaming_method_list` | `core.evolution` |
+| 查卡点 | 工具 | `dreaming_blindspot_record` | `core.blindspot` |
+
+建卡提供 id、title、agent。记录成功须用布尔值 `ok: true`，附非空 evidence 和 attempt_family。MCP 不提供晋升工具。补盲先传 date 和 questions，回填时传同一 date、返回的 id 和 status。resolved 另需 conclusion 及字符串数组 sources。检索由宿主在权限内完成。
 
 ## 四大客户端配置片段（可直接粘贴，均脱敏）
 

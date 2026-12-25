@@ -136,3 +136,10 @@ dream.dream_register(home, name, session_id)                      # 登记做梦
   （返回 `{"ok": false, "errors": [...]}`）。
 - 做梦会话名 → 会话 id 的映射由原生 API 档适配层（`adapters/native/session_map.py`，当前对接 Hermes）写入
   `dreaming/dream_sessions.json`，core 只读这份映射，不碰宿主会话数据库。
+
+## v0.4.2 方法与补盲
+
+- `core.evolution.record_method(home, method_id, title, agent=..., risk=...)` 不覆盖已有卡。新卡 ID 以 `M-` 开始。旧试用卡和流水只读兼容，包含旧 `id/event` 字段。新结果由 `record_outcome` 追加，成功至少传 `ok=True, attempt_family=..., evidence=...`。
+- `evaluate_promotion` 只评估，不固化。仅有证据、非空尝试族、有效且不晚于评估时刻的成功可计数。两个独立族，最新成功不超过 30 天（含）。配置 `method_min_independent_successes`、`method_max_success_age_days` 只能收紧门槛。
+- `promote_method` 默认走人工确认。记录者和流水参与者不可自批，人工需要在可信交互终端核实证据并输入方法 ID。仅低风险且显式配置 `auto_approve_low_risk: true` 时可不传批准人。固化后可用 `revoke_method` 撤销，流水保留。
+- `core.blindspot.pick_blindspots(home, date, questions)` 接受 YYYY-MM-DD，每晚最多两个，`blindspot_max_questions` 可降为一个。宿主自行检索，`record_blindspot_result` 记录带来源和结论的 resolved 或 unresolved。原始数据只按资料处理，拼入提示词前用 `render_blindspots_for_dream` 包裹。

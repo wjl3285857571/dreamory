@@ -165,6 +165,15 @@ def load_config(home: Path | None = None) -> tuple[dict, str]:
     return {**default_config(home), **raw}, ""
 
 
+def configured_limit(home: Path, key: str, default: int) -> int:
+    """Read a positive integer limit without creating config during evaluation."""
+    if not config_path(home).is_file():
+        return default
+    cfg, _ = load_config(home)
+    value = cfg.get(key)
+    return value if type(value) is int and value > 0 else default
+
+
 def machine_names(home: Path | None = None) -> tuple[tuple[str, ...], str]:
     """收口认的机器名：``(机名元组, 提示)``。
 

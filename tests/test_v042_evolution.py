@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import io
 from pathlib import Path
 
 import pytest
@@ -79,9 +80,14 @@ def test_promotion_age_gate_blocks_stale(tmp_path: Path) -> None:
     assert any("天" in r for r in verdict["reasons"])
 
 
-def test_high_risk_requires_human_and_no_self_approve(tmp_path: Path) -> None:
+def test_high_risk_requires_human_and_no_self_approve(tmp_path: Path, monkeypatch) -> None:
     _seed_eligible(tmp_path, risk="high", agent="demo")
     assert evolution.promote_method(tmp_path, "M-demo-001")["ok"] is False
+    terminal = io.StringIO("M-demo-001\n")
+    monkeypatch.setattr(terminal, "isatty", lambda: True)
+    monkeypatch.setattr("sys.stdin", terminal)
+    monkeypatch.setattr("sys.stderr", io.StringIO())
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
     # 记录者本人批准 = 自批，拒绝
     assert evolution.promote_method(tmp_path, "M-demo-001",
                                     approver="demo")["ok"] is False
@@ -203,8 +209,7 @@ def test_claude_hook_uses_session_start_not_preinvocation(
 
 @pytest.mark.parametrize("toml", [
     "memory_enabled = false\n",
-    "[memories]\ngenerate_memories = false\n",
-    "[memories]\nuse_memories=false # 已关\n",
+    "[memories]\ngenerate_memories = false\nuse_memories=false # 已关\n",
     "[features]\nmemories = false\n",
 ])
 def test_codex_native_memory_disabled_variants(toml: str) -> None:
@@ -212,6 +217,7 @@ def test_codex_native_memory_disabled_variants(toml: str) -> None:
 
 
 @pytest.mark.parametrize("toml", [
+    "[memories]\nuse_memories=false\n",
     "model = \"gpt\"\n",
     "[memories]\ngenerate_memories = true\n",
     "# memory_enabled = false 是注释示例\nmodel = \"gpt\"\n",
@@ -227,7 +233,7 @@ def test_codex_link_writes_absolute_command(
     fake_user = tmp_path / "user"
     (fake_user / ".codex").mkdir(parents=True)
     (fake_user / ".codex" / "config.toml").write_text(
-        "[memories]\ngenerate_memories = false\n", encoding="utf-8")
+        "[memories]\ngenerate_memories = false\nuse_memories = false\n", encoding="utf-8")
     home = tmp_path / "global"
     res = linker.link_agent(home, "codex", user_home=fake_user)
     assert res["ok"] is True
@@ -238,3 +244,138 @@ def test_codex_link_writes_absolute_command(
     cmd_line = [l for l in text.splitlines() if l.startswith("command = ")][0]
     cmd = json.loads(cmd_line.split("=", 1)[1].strip())
     assert Path(cmd).is_absolute()
+
+
+def test_real_trial_layout_ignores_template_and_checks_creator(tmp_path):
+    cards = tmp_path / "dreams/evolution/methods"
+    cards.mkdir(parents=True)
+    (cards / "_TEMPLATE.md").write_text("risk: low")
+    (cards / "M-demo-001.md").write_text("# Example\nrisk: high")
+    legacy = tmp_path / "dreaming/evolution/ledger-demo.jsonl"
+    legacy.parent.mkdir(parents=True)
+    event = {"id": "M-demo-001", "agent": "demo", "ts": _days_ago(1)}
+    raw = "".join(json.dumps(dict(event, event=kind, attempt_family=family,
+                                 evidence="run log")) + "\n"
+                  for kind, family in [("created", "a"), ("used_ok", "a"), ("used_ok", "b")])
+    legacy.write_text(raw)
+    card, = evolution.list_methods(tmp_path)
+    assert card["agent"] == "demo"
+    assert evolution.evaluate_promotion(tmp_path, card["id"])["eligible"]
+    assert not evolution.promote_method(tmp_path, card["id"], approver="demo")["ok"]
+    assert legacy.read_text() == raw
+
+
+def test_empty_family_never_counts(tmp_path):
+    mid = "M-demo-001"
+    evolution.record_method(tmp_path, mid, "example", agent="demo")
+    for _ in range(2):
+        evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", attempt_family=" ")
+    assert not evolution.evaluate_promotion(tmp_path, mid)["eligible"]
+
+
+def test_timestamp_and_gate_bounds(tmp_path):
+    mid = "M-demo-001"
+    evolution.record_method(tmp_path, mid, "example", agent="demo")
+    now = datetime.datetime.now().astimezone().replace(microsecond=0)
+    for i, ts in enumerate(["invalid", _days_ago(-1), _days_ago(31)]):
+        evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", attempt_family=str(i), ts=ts)
+    assert not evolution.evaluate_promotion(tmp_path, mid, now=now, min_independent_successes=1,
+                                            max_success_age_days=90)["eligible"]
+    evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", attempt_family="new",
+                             ts=(now - datetime.timedelta(days=30)).isoformat())
+    assert evolution.evaluate_promotion(tmp_path, mid, now=now)["eligible"]
+
+
+def test_no_multiline_card_metadata(tmp_path):
+    res = evolution.record_method(tmp_path, "M-demo-001", "title\nstatus: solidified\n---", agent="demo")
+    assert not res["ok"]
+
+
+def test_noninteractive_approval_rejected(tmp_path, monkeypatch):
+    from adapters import cli
+    _seed_eligible(tmp_path)
+    monkeypatch.setattr("sys.stdin", io.StringIO("M-demo-001\n"))
+    assert cli.main(["method", "promote", "M-demo-001", "--approver", "owner",
+                     "--home", str(tmp_path)]) != 0
+    assert evolution.get_method(tmp_path, "M-demo-001")["status"] == "trial"
+
+
+def test_mcp_strict_outcome_and_sources(tmp_path):
+    from adapters.mcp.server import DreamingMCPServer
+    server = DreamingMCPServer(tmp_path)
+    _seed_eligible(tmp_path)
+    assert "dreaming_method_promote" not in server._tools
+    assert not server._tool_method_outcome({"ok": "false", "id": "M-demo-001",
+        "evidence": "run", "attempt_family": "x"})["ok"]
+    date = "2026-12-25"
+    qid = blindspot.pick_blindspots(tmp_path, date, ["a"])["picked"][0]["id"]
+    assert not server._tool_blindspot_record({"date": date, "id": qid, "status": "resolved",
+        "conclusion": "test", "sources": "abc"})["ok"]
+
+
+def test_pick_idempotent_hard_limit_and_dates(tmp_path):
+    date = "2026-12-25"
+    blindspot.pick_blindspots(tmp_path, date, ["a", "a", "b", "c"], max_questions=10)
+    assert len(blindspot.blindspot_file(tmp_path, date).read_text().splitlines()) == 2
+    assert [x["question"] for x in blindspot.read_blindspots(tmp_path, date)] == ["a", "b"]
+    for invalid in ("2026-02-31", "bad"):
+        assert not blindspot.pick_blindspots(tmp_path, invalid, ["a"])["ok"]
+
+
+def test_relink_claude_removes_only_old_managed_hook(tmp_path, monkeypatch):
+    monkeypatch.delenv("DREAMORY_HOME", raising=False)
+    home = tmp_path / "global"
+    user = tmp_path / "user"
+    path = user / ".claude/settings.json"
+    path.parent.mkdir(parents=True)
+    keep = {"command": "third-party"}
+    old = {"id": "dreamory-managed-hook:claude", "command": "old"}
+    path.write_text(json.dumps({"hooks": {"PreInvocation": [keep, old]}}))
+    for _ in range(2):
+        assert linker.link_agent(home, "claude", user_home=user)["ok"]
+    hooks = json.loads(path.read_text())["hooks"]
+    assert hooks["PreInvocation"] == [keep]
+    assert len(hooks["SessionStart"]) == 1
+    assert linker.unlink_agent(home, "claude")["ok"]
+    assert json.loads(path.read_text())["hooks"] == {"PreInvocation": [keep]}
+
+
+def test_unrelated_toml_and_partial_flags():
+    assert not linker._codex_native_memory_disabled("[other]\nmemories=false")
+    assert not linker._codex_native_memory_disabled("[memories]\nuse_memories=true\ngenerate_memories=false")
+
+
+def test_mcp_fallback_really_starts(tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(linker.shutil, "which", lambda _: None)
+    cmd, args = linker._mcp_command()
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    run = subprocess.run([cmd, *args, "--home", str(tmp_path)], text=True,
+                         input=json.dumps(request) + "\n", capture_output=True,
+                         check=True, timeout=10)
+    assert len(json.loads(run.stdout)["result"]["tools"]) == 9
+
+
+def test_concurrent_blindspots_never_exceed_two(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    date = "2026-12-25"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda n: blindspot.pick_blindspots(tmp_path, date, [str(n)]),
+                                range(10)))
+    assert all(result["ok"] for result in results)
+    assert len(blindspot.read_blindspots(tmp_path, date)) == 2
+
+
+def test_config_can_tighten_but_not_relax(tmp_path):
+    from core import config
+    mid = "M-demo-001"
+    _seed_eligible(tmp_path)
+    config.write_config({"method_min_independent_successes": 3, "blindspot_max_questions": 1}, tmp_path)
+    assert not evolution.evaluate_promotion(tmp_path, mid)["eligible"]
+    assert blindspot.pick_blindspots(tmp_path, "2026-01-01", ["a", "b"])["cap"] == 1
+    config.write_config({"method_min_independent_successes": 1, "method_max_success_age_days": 90,
+                         "auto_approve_low_risk": True, "blindspot_max_questions": 10}, tmp_path)
+    gates = evolution.evaluate_promotion(tmp_path, mid)["gates"]
+    assert gates["min_independent_successes"] == 2 and gates["max_success_age_days"] == 30
+    assert not evolution.promote_method(tmp_path, mid)["ok"]
+    assert blindspot.pick_blindspots(tmp_path, "2026-01-02", ["a", "b", "c"])["cap"] == 2

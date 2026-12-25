@@ -25,10 +25,11 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import load_config
+from . import config
 from .inbox import safe_agent_name
 from .locking import file_lock
 
@@ -47,9 +48,9 @@ _STATUS_ALIASES = {"试用": STATUS_TRIAL, "已固化": STATUS_SOLIDIFIED,
 RISK_LOW = "low"
 RISK_HIGH = "high"
 
-DEFAULT_MIN_INDEPENDENT_SUCCESSES = 2
-DEFAULT_MAX_SUCCESS_AGE_DAYS = 30
-DEFAULT_AUTO_APPROVE_LOW_RISK = False
+DEFAULT_MIN_INDEPENDENT_SUCCESSES = config.DEFAULT_METHOD_MIN_INDEPENDENT_SUCCESSES
+DEFAULT_MAX_SUCCESS_AGE_DAYS = config.DEFAULT_METHOD_MAX_SUCCESS_AGE_DAYS
+DEFAULT_AUTO_APPROVE_LOW_RISK = config.DEFAULT_AUTO_APPROVE_LOW_RISK
 
 _CARD_ID_RE = re.compile(r"^M-[A-Za-z0-9][A-Za-z0-9._-]*$")
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
@@ -65,10 +66,13 @@ def _now_iso() -> str:
 
 def _parse_ts(value: Any) -> Optional[datetime.datetime]:
     try:
-        dt = datetime.datetime.fromisoformat(str(value or ""))
-    except ValueError:
+        text = str(value or "")
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(text)
+        return dt if dt.tzinfo is not None else dt.astimezone()
+    except (ValueError, OSError, OverflowError):
         return None
-    return dt if dt.tzinfo is not None else dt.astimezone()
 
 
 def evolution_dir(home: Path | str) -> Path:
@@ -153,6 +157,8 @@ def list_methods(home: Path | str) -> list[dict[str, Any]]:
             except OSError:
                 continue
             card = _parse_card_text(text, fpath.stem)
+            if not _CARD_ID_RE.fullmatch(card["id"]) or not _CARD_ID_RE.fullmatch(fpath.stem):
+                continue
             card["path"] = str(fpath)
             cards[card["id"]] = card
     events = read_ledger(base)
@@ -160,6 +166,11 @@ def list_methods(home: Path | str) -> list[dict[str, Any]]:
         card["events"] = [e for e in events if e.get("method_id") == card["id"]]
         # 账本里的固化/撤销事件是状态正本，覆盖卡面旧状态
         for e in card["events"]:
+            if e.get("type") == "created":
+                if not card["agent"]:
+                    card["agent"] = str(e.get("agent") or "")
+                if e.get("risk") and e["risk"] != RISK_LOW:
+                    card["risk"] = RISK_HIGH
             if e.get("type") == "solidified":
                 card["status"] = STATUS_SOLIDIFIED
             elif e.get("type") == "revoked":
@@ -194,7 +205,7 @@ def read_ledger(home: Path | str) -> list[dict[str, Any]]:
             if not isinstance(obj, dict):
                 continue
             # 试跑流水字段兼容：method/card_id、event/kind、time
-            obj.setdefault("method_id", obj.get("method") or obj.get("card_id") or "")
+            obj.setdefault("method_id", obj.get("method") or obj.get("card_id") or obj.get("id") or "")
             obj.setdefault("type", obj.get("event") or obj.get("kind") or "")
             obj.setdefault("ts", obj.get("time") or obj.get("timestamp") or "")
             events.append(obj)
@@ -226,10 +237,14 @@ def record_method(
     mid = str(method_id or "").strip()
     if not _CARD_ID_RE.match(mid):
         return {"ok": False, "error": f"方法 id 须形如 M-<agent>-001，现为 {mid!r}"}
+    if not title.strip() or any(ch in title for ch in "\r\n") or len(title.splitlines()) != 1:
+        return {"ok": False, "error": "方法标题必须是非空单行文本"}
     if get_method(base, mid) is not None:
         return {"ok": False, "error": f"方法卡已存在: {mid}（不覆盖）"}
     risk_norm = risk.lower() if str(risk).lower() in (RISK_LOW, RISK_HIGH) else RISK_HIGH
-    agent_id = safe_agent_name(agent) if agent else ""
+    if not agent.strip():
+        return {"ok": False, "error": "新建方法须指定记录者 agent，以便核对独立审批"}
+    agent_id = safe_agent_name(agent)
     card_path = methods_dir(base) / f"{mid}.md"
     card_path.parent.mkdir(parents=True, exist_ok=True)
     created = _now_iso()
@@ -244,7 +259,11 @@ def record_method(
         "---\n\n"
         f"# {title.strip()}\n\n{body.strip()}\n"
     )
-    card_path.write_text(text, encoding="utf-8")
+    try:
+        with card_path.open("x", encoding="utf-8") as fh:
+            fh.write(text)
+    except FileExistsError:
+        return {"ok": False, "error": f"方法卡已存在: {mid}（不覆盖）"}
     _append_event(base, {"type": "created", "method_id": mid, "agent": agent_id,
                          "risk": risk_norm, "title": title.strip()})
     return {"ok": True, "method_id": mid, "path": str(card_path), "status": STATUS_TRIAL}
@@ -265,8 +284,12 @@ def record_outcome(
     base = Path(home).expanduser()
     if get_method(base, method_id) is None:
         return {"ok": False, "error": f"方法卡不存在: {method_id}"}
-    if ok and not str(evidence or "").strip():
+    if not isinstance(ok, bool):
+        return {"ok": False, "error": "ok 必须是布尔值"}
+    if ok and not (isinstance(evidence, str) and evidence.strip()):
         return {"ok": False, "error": "used_ok 必须带客观 evidence（晋升门禁硬要求）"}
+    if ok and not (isinstance(attempt_family, str) and attempt_family.strip()):
+        return {"ok": False, "error": "used_ok 必须指定非空 attempt_family"}
     event = {
         "type": "used_ok" if ok else "used_fail",
         "method_id": method_id,
@@ -275,7 +298,10 @@ def record_outcome(
         "evidence": str(evidence or "").strip(),
         "note": str(note or "").strip(),
     }
-    if ts:
+    if ts is not None:
+        when = _parse_ts(ts)
+        if when is None or when > _now():
+            return {"ok": False, "error": "无效或未来的事件时间"}
         event["ts"] = ts
     record = _append_event(base, event)
     return {"ok": True, "event": record}
@@ -295,12 +321,26 @@ def evaluate_promotion(
     if card is None:
         return {"ok": False, "error": f"方法卡不存在: {method_id}"}
     successes = [e for e in card["events"] if e.get("type") == "used_ok"]
-    with_evidence = [e for e in successes if str(e.get("evidence") or "").strip()]
-    families = {str(e.get("attempt_family") or f"__nofamily_{i}")
-                for i, e in enumerate(with_evidence)}
-    independent = len(families)
-    latest = max((_parse_ts(e.get("ts")) for e in with_evidence), default=None)
     reference = now or _now()
+    if reference.tzinfo is None:
+        reference = reference.astimezone()
+    minimum = config.configured_limit(base, "method_min_independent_successes", 2)
+    maximum = config.configured_limit(base, "method_max_success_age_days", 30)
+    min_independent_successes = max(2, minimum, min_independent_successes)
+    max_success_age_days = min(30, maximum, max_success_age_days)
+    with_evidence = [e for e in successes if isinstance(e.get("evidence"), str)
+                     and e["evidence"].strip()]
+    families = set()
+    latest = None
+    for event in with_evidence:
+        family = event.get("attempt_family")
+        timestamp = _parse_ts(event.get("ts"))
+        if not isinstance(family, str) or not family.strip() or not timestamp or timestamp > reference:
+            continue
+        families.add(family.strip())
+        if latest is None or timestamp > latest:
+            latest = timestamp
+    independent = len(families)
     age_days = (reference - latest).total_seconds() / 86400 if latest else None
     gates = {
         "independent_successes": independent,
@@ -330,7 +370,9 @@ def evaluate_promotion(
 
 
 def _auto_approve_low_risk(home: Path) -> bool:
-    cfg, err = load_config(home)
+    if not config.config_path(home).is_file():
+        return False
+    cfg, err = config.load_config(home)
     if err:
         return DEFAULT_AUTO_APPROVE_LOW_RISK
     return cfg.get("auto_approve_low_risk") is True
@@ -361,23 +403,31 @@ def promote_method(
         return {"ok": False, "error": "晋升门禁未过", "reasons": verdict.get("reasons", []),
                 "gates": verdict.get("gates", {})}
     approver_id = str(approver or "").strip()
-    auto = False
-    if card["risk"] == RISK_HIGH:
-        if not approver_id:
-            return {"ok": False, "error": "high 风险方法必须人工批准（approver 必填），严禁自批"}
-        if card.get("agent") and safe_agent_name(approver_id) == card["agent"]:
-            return {"ok": False, "error": "批准人不得是记录该方法的 agent 本人（严禁自批）"}
+    auto = not approver_id
+    if card["risk"] == RISK_HIGH and auto:
+        return {"ok": False, "error": "high 风险方法必须人工批准，严禁自批"}
+    if auto:
+        if not _auto_approve_low_risk(base):
+            return {"ok": False, "error": "low 风险自动固化未开启，需人工批准"}
     else:
-        if not approver_id:
-            if not _auto_approve_low_risk(base):
-                return {"ok": False,
-                        "error": "low 风险自动固化未开启（auto_approve_low_risk=false 为公开默认），需人工批准"}
-            auto = True
-    record = _append_event(base, {
-        "type": "solidified", "method_id": method_id,
-        "approver": approver_id or "auto:low-risk",
-        "auto": auto, "gates": verdict["gates"],
-    })
+        actors = {card["agent"]} | {str(e.get("agent") or "") for e in card["events"]}
+        if (not card["agent"] or approver_id.casefold() in {"auto", "self", "auto:low-risk"}
+                or safe_agent_name(approver_id) in {safe_agent_name(a) for a in actors if a}):
+            return {"ok": False, "error": "无法确认独立批准人，严禁自批"}
+        if not sys.stdin or not sys.stdin.isatty() or not sys.stderr.isatty():
+            return {"ok": False, "error": "人工批准须在交互终端确认，不接受管道或仅传姓名"}
+        print(f"批准人 {approver_id!r}，风险 {card['risk']}，方法 {method_id!r}。"
+              "核对证据后输入完整方法 ID 确认：", file=sys.stderr)
+        if sys.stdin.readline().strip() != method_id:
+            return {"ok": False, "error": "未确认，未固化"}
+    with file_lock(evolution_dir(base) / ".promotion.lock"):
+        if get_method(base, method_id) != card:
+            return {"ok": False, "error": "审核期间方法或流水已变化，请重新核对"}
+        record = _append_event(base, {
+            "type": "solidified", "method_id": method_id,
+            "approver": approver_id or "auto:low-risk",
+            "auto": auto, "gates": verdict["gates"],
+        })
     return {"ok": True, "method_id": method_id, "status": STATUS_SOLIDIFIED,
             "auto": auto, "event": record}
 

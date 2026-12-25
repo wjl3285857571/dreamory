@@ -35,8 +35,8 @@ except ImportError:  # Python < 3.11
 # MCP 适配层的宿主无关「硬边界」：不得引用这些宿主模块
 FORBIDDEN_ROOT_IMPORTS = ("agent", "hermes", "hermes_agent", "plugins")
 
-# 五个核心能力对应的工具名（顺序无关）
-FIVE_TOOLS = {
+# 五个核心能力和四个扩展工具的名称（顺序无关）
+EXPECTED_TOOLS = {
     "dreaming_save_turn",
     "dreaming_record",
     "dreaming_search",
@@ -148,7 +148,7 @@ def test_mcp_server_imports_without_hermes_pythonpath():
         "srv = DreamingMCPServer(home)\n"
         "tools = srv.dispatch('tools/list', {})['tools']\n"
         "names = {t['name'] for t in tools}\n"
-        f"assert names == {FIVE_TOOLS!r}, names\n"
+        f"assert names == {EXPECTED_TOOLS!r}, names\n"
         "print('MCP_BOUNDARY_OK')\n"
     )
     for interpreter in ("/usr/bin/python3", sys.executable):
@@ -176,10 +176,10 @@ def test_initialize_handshake(mcp: McpClient):
     assert "resources" in result["capabilities"]
 
 
-def test_tools_list_exposes_five_core_tools(mcp: McpClient):
+def test_tools_list_exposes_expected_tools(mcp: McpClient):
     result = mcp.request("tools/list")["result"]
     names = {t["name"] for t in result["tools"]}
-    assert names == FIVE_TOOLS, names
+    assert names == EXPECTED_TOOLS, names
 
 
 def test_resources_list_and_read(mcp: McpClient):
@@ -292,3 +292,19 @@ def test_pyproject_excludes_sync_peer():
 
     # CLI 入口存在
     assert data["project"]["scripts"]["dreaming-mcp"] == "adapters.mcp.server:main"
+
+
+def test_method_and_blindspot_e2e(mcp: McpClient):
+    mid = "M-demo-010"
+    assert mcp.call_tool("dreaming_method_record", {
+        "id": mid, "agent": "demo", "title": "sample"})["payload"]["ok"]
+    assert mcp.call_tool("dreaming_method_outcome", {
+        "id": mid, "ok": True, "attempt_family": "a", "evidence": "test log"})["payload"]["ok"]
+    card, = mcp.call_tool("dreaming_method_list", {})["payload"]["methods"]
+    assert card["id"] == mid and card["status"] == "trial"
+    date = "2026-12-25"
+    task, = mcp.call_tool("dreaming_blindspot_record", {
+        "date": date, "questions": ["example"]})["payload"]["picked"]
+    result = mcp.call_tool("dreaming_blindspot_record", {
+        "date": date, "id": task["id"], "status": "unresolved"})["payload"]
+    assert result["record"]["status"] == "unresolved"

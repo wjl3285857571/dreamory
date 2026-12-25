@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from . import config
 from .locking import file_lock
 
 BLINDSPOTS_DIRNAME = "blindspots"
@@ -42,7 +43,16 @@ def blindspots_dir(home: Path | str) -> Path:
     return Path(home) / "dreaming" / BLINDSPOTS_DIRNAME
 
 
+def valid_date(date: str) -> bool:
+    try:
+        return datetime.date.fromisoformat(date).isoformat() == date
+    except (TypeError, ValueError):
+        return False
+
+
 def blindspot_file(home: Path | str, date: str) -> Path:
+    if not valid_date(date):
+        raise ValueError("日期须为 YYYY-MM-DD")
     return blindspots_dir(home) / f"{date}.jsonl"
 
 
@@ -70,7 +80,7 @@ def read_blindspots(home: Path | str, date: str) -> list[dict[str, Any]]:
             obj = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        if not isinstance(obj, dict) or not obj.get("id"):
+        if not isinstance(obj, dict) or not isinstance(obj.get("id"), str) or not obj["id"]:
             continue
         if obj["id"] not in latest:
             order.append(obj["id"])
@@ -82,9 +92,8 @@ def _append(home: Path, date: str, record: dict[str, Any]) -> dict[str, Any]:
     target = blindspot_file(home, date)
     target.parent.mkdir(parents=True, exist_ok=True)
     full = {"v": 1, "ts": _now_iso(), "date": date, **record}
-    with file_lock(blindspots_dir(home) / ".blindspots.lock"):
-        with target.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(full, ensure_ascii=False) + "\n")
+    with target.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(full, ensure_ascii=False) + "\n")
     return full
 
 
@@ -97,26 +106,31 @@ def pick_blindspots(
 ) -> dict[str, Any]:
     """Register tonight's stuck questions (hard cap, default 2). Idempotent."""
     base = Path(home).expanduser()
-    cleaned = [str(q or "").strip() for q in questions if str(q or "").strip()]
+    if not valid_date(date) or not isinstance(questions, list) or not all(isinstance(q, str) for q in questions):
+        return {"ok": False, "error": "需要 YYYY-MM-DD 日期和问题列表"}
+    cleaned = list(dict.fromkeys(q.strip() for q in questions if q.strip()))
     if not cleaned:
         return {"ok": False, "error": "至少给出一个卡住的问题"}
-    cap = max(1, int(max_questions))
-    existing = {r["id"]: r for r in read_blindspots(base, date)}
-    picked: list[dict[str, Any]] = []
-    skipped: list[str] = []
-    for question in cleaned:
-        qid = _question_id(date, question)
-        if qid in existing:
-            picked.append(existing[qid])
-            continue
-        if len(existing) + len([p for p in picked if p["id"] not in existing]) >= cap:
-            skipped.append(question)
-            continue
-        record = _append(base, date, {
-            "id": qid, "question": question, "status": STATUS_PENDING,
-            "conclusion": "", "sources": [],
-        })
-        picked.append(record)
+    limit = config.configured_limit(base, "blindspot_max_questions", MAX_NIGHTLY_QUESTIONS)
+    cap = min(MAX_NIGHTLY_QUESTIONS, limit, max(1, int(max_questions)))
+    with file_lock(blindspots_dir(base) / ".blindspots.lock"):
+        existing = {r["id"]: r for r in read_blindspots(base, date)}
+        picked: list[dict[str, Any]] = []
+        skipped: list[str] = []
+        for question in cleaned:
+            qid = _question_id(date, question)
+            if qid in existing:
+                picked.append(existing[qid])
+                continue
+            if len(existing) >= cap:
+                skipped.append(question)
+                continue
+            record = _append(base, date, {
+                "id": qid, "question": question, "status": STATUS_PENDING,
+                "conclusion": "", "sources": [],
+            })
+            existing[qid] = record
+            picked.append(record)
     return {"ok": True, "date": date, "picked": picked, "skipped_over_cap": skipped,
             "cap": cap}
 
@@ -133,6 +147,10 @@ def record_blindspot_result(
 ) -> dict[str, Any]:
     """Record a research outcome. ``resolved`` needs conclusion + sources."""
     base = Path(home).expanduser()
+    if not valid_date(date):
+        return {"ok": False, "error": "日期须为 YYYY-MM-DD"}
+    if sources is not None and (not isinstance(sources, list) or not all(isinstance(x, str) for x in sources)):
+        return {"ok": False, "error": "sources 必须为字符串列表"}
     status_norm = str(status or "").strip().lower()
     if status_norm not in (STATUS_RESOLVED, STATUS_UNRESOLVED):
         return {"ok": False, "error": f"status 须为 resolved/unresolved，现为 {status!r}"}
@@ -141,16 +159,17 @@ def record_blindspot_result(
         return {"ok": False, "error": f"今晚没有这个卡点问题: {question_id}（先 pick 再记录）"}
     clean_sources = [str(s or "").strip() for s in (sources or []) if str(s or "").strip()]
     if status_norm == STATUS_RESOLVED:
-        if not str(conclusion or "").strip():
+        if not isinstance(conclusion, str) or not conclusion.strip():
             return {"ok": False, "error": "resolved 必须带结论"}
         if not clean_sources:
             return {"ok": False, "error": "resolved 必须带至少一个来源（查不到就如实记 unresolved）"}
-    record = _append(base, date, {
-        "id": question_id, "status": status_norm,
-        "conclusion": str(conclusion or "").strip(),
-        "sources": clean_sources,
-        "retrieved_text": str(retrieved_text or "").strip(),
-    })
+    with file_lock(blindspots_dir(base) / ".blindspots.lock"):
+        record = _append(base, date, {
+            "id": question_id, "status": status_norm,
+            "conclusion": str(conclusion or "").strip(),
+            "sources": clean_sources,
+            "retrieved_text": str(retrieved_text or "").strip(),
+        })
     return {"ok": True, "record": record}
 
 
