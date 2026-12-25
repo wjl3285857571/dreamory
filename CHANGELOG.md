@@ -3,7 +3,7 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.4.2] - 未发布
+## [0.4.2] - 2026-12-26
 
 ### 新增
 
