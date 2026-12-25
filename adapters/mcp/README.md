@@ -29,7 +29,7 @@ python -m adapters.mcp --home <YOUR_DREAMING_HOME>
 | 方法卡 | 工具 | `dreaming_method_record` / `dreaming_method_outcome` / `dreaming_method_list` | `core.evolution` |
 | 查卡点 | 工具 | `dreaming_blindspot_record` | `core.blindspot` |
 
-建卡提供 id、title、agent。记录成功须用布尔值 `ok: true`，附非空 evidence 和 attempt_family。MCP 不提供晋升工具。补盲先传 date 和 questions，回填时传同一 date、返回的 id 和 status。resolved 另需 conclusion 及字符串数组 sources。检索由宿主在权限内完成。
+建卡提供 id、title、agent。记录成功须用布尔值 `ok: true`，附非空 evidence、attempt_family 和 evolution/evidence 内的 proof 文件名。MCP 不提供晋升工具。补盲先传 date 和 questions，回填时传同一 date、返回的 id 和 status。resolved 另需 conclusion 及字符串数组 sources。检索由宿主在权限内完成。
 
 ## 四大客户端配置片段（可直接粘贴，均脱敏）
 

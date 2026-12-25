@@ -12,7 +12,7 @@ Promotion gates (hard rules, all must hold):
 1. at least ``min_independent_successes`` (default 2) ``used_ok`` events with
    distinct ``attempt_family`` values (same family counts once);
 2. the most recent success is within ``max_success_age_days`` (default 30);
-3. every counted success carries non-empty objective ``evidence``.
+3. every counted success has a description and a distinct, unchanged evidence file.
 
 Risk policy: ``low`` methods may auto-solidify only when the config key
 ``auto_approve_low_risk`` is explicitly true (public default: false) and the
@@ -23,6 +23,9 @@ named by the caller and can never be self-approved by the recording agent.
 from __future__ import annotations
 
 import datetime
+import hashlib
+import os
+import stat
 import json
 import re
 import sys
@@ -269,12 +272,36 @@ def record_method(
     return {"ok": True, "method_id": mid, "path": str(card_path), "status": STATUS_TRIAL}
 
 
+def _proof_digest(home: Path, proof: str) -> str:
+    """Only read bounded regular files in the designated evidence directory."""
+    if not isinstance(proof, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}", proof):
+        return ""
+    directory = evolution_dir(home) / "evidence"
+    path = directory / proof
+    try:
+        if (directory.is_symlink() or path.is_symlink() or not path.is_file()
+                or not path.resolve().is_relative_to(home.resolve())):
+            return ""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return ""
+            data = stream.read(10 * 1024 * 1024 + 1)
+        if not data.strip() or len(data) > 10 * 1024 * 1024:
+            return ""
+        return hashlib.sha256(data).hexdigest()
+    except (OSError, RuntimeError):
+        return ""
+
+
 def record_outcome(
     home: Path | str,
     method_id: str,
     *,
     ok: bool,
     evidence: str = "",
+    proof: str = "",
     attempt_family: str = "",
     agent: str = "",
     note: str = "",
@@ -298,6 +325,11 @@ def record_outcome(
         "evidence": str(evidence or "").strip(),
         "note": str(note or "").strip(),
     }
+    if ok:
+        digest = _proof_digest(base, proof)
+        if not digest:
+            return {"ok": False, "error": "成功须提供 evolution/evidence 下的非空证据文件名 proof"}
+        event.update(proof=proof, proof_sha256=digest)
     if ts is not None:
         when = _parse_ts(ts)
         if when is None or when > _now():
@@ -331,12 +363,21 @@ def evaluate_promotion(
     with_evidence = [e for e in successes if isinstance(e.get("evidence"), str)
                      and e["evidence"].strip()]
     families = set()
+    verified = {}
+    unverified = 0
     latest = None
     for event in with_evidence:
         family = event.get("attempt_family")
         timestamp = _parse_ts(event.get("ts"))
         if not isinstance(family, str) or not family.strip() or not timestamp or timestamp > reference:
             continue
+        digest = _proof_digest(base, event.get("proof", ""))
+        if not digest or digest != event.get("proof_sha256"):
+            unverified += 1
+            continue
+        if digest in verified:
+            continue
+        verified[digest] = event["proof"]
         families.add(family.strip())
         if latest is None or timestamp > latest:
             latest = timestamp
@@ -344,6 +385,8 @@ def evaluate_promotion(
     age_days = (reference - latest).total_seconds() / 86400 if latest else None
     gates = {
         "independent_successes": independent,
+        "unverified_proofs": unverified,
+        "verified_proofs": list(verified.values()),
         "min_independent_successes": min_independent_successes,
         "successes_with_evidence": len(with_evidence),
         "successes_without_evidence": len(successes) - len(with_evidence),
@@ -416,12 +459,15 @@ def promote_method(
             return {"ok": False, "error": "无法确认独立批准人，严禁自批"}
         if not sys.stdin or not sys.stdin.isatty() or not sys.stderr.isatty():
             return {"ok": False, "error": "人工批准须在交互终端确认，不接受管道或仅传姓名"}
+        print("请核对 evolution/evidence 中的文件：", verdict["gates"]["verified_proofs"], file=sys.stderr)
         print(f"批准人 {approver_id!r}，风险 {card['risk']}，方法 {method_id!r}。"
               "核对证据后输入完整方法 ID 确认：", file=sys.stderr)
         if sys.stdin.readline().strip() != method_id:
             return {"ok": False, "error": "未确认，未固化"}
     with file_lock(evolution_dir(base) / ".promotion.lock"):
-        if get_method(base, method_id) != card:
+        fresh = evaluate_promotion(base, method_id, now=now)
+        if (get_method(base, method_id) != card or not fresh.get("eligible")
+                or fresh["gates"]["verified_proofs"] != verdict["gates"]["verified_proofs"]):
             return {"ok": False, "error": "审核期间方法或流水已变化，请重新核对"}
         record = _append_event(base, {
             "type": "solidified", "method_id": method_id,

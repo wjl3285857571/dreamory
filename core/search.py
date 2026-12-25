@@ -479,7 +479,8 @@ class RawSearch:
         if not syn_path.is_file():
             return []
         try:
-            text = syn_path.read_text(encoding="utf-8", errors="replace")
+            from . import review
+            text = review.visible(self._home, syn_path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             return []
         lines = text.splitlines()

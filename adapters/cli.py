@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint for dreamory v0.4.3 operations.
+"""Unified CLI entrypoint for dreamory v0.4.4 operations.
 
 Subcommands:
 - ``dreamory doctor [--hosts]`` — passive file and host checks
@@ -23,19 +23,44 @@ import sys
 from typing import Optional
 
 from adapters import health
-from core import provenance
+from core import provenance, review
 from core import blindspot, briefing, config, diagnostics, evolution, importer, linker, migrate, retire, search
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
     report = diagnostics.doctor(home)
+    if args.runtime or args.launch_label:
+        try:
+            info = health.runtime(home, args.launch_label)
+        except (OSError, ValueError, OverflowError):
+            info = {"status": "error"}
+        report["checks"]["runtime"] = info
+        if report["status"] == "ok" or info["status"] == "error":
+            report["status"] = info["status"]
     if args.hosts:
         report["hosts"] = health.check_hosts(home)
         statuses = {item["status"] for item in report["hosts"].values()} | {report["status"]}
         report["status"] = "error" if "error" in statuses else "unknown" if "unknown" in statuses else "ok"
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return {"ok": 0, "error": 1, "unknown": 2}[report["status"]]
+
+
+def _cmd_review(args: argparse.Namespace) -> int:
+    home = config.resolve_home(args.home)
+    try:
+        if args.action == "list":
+            return _emit({"ok": True, "entries": review.scan(home, args.entry)})
+        if not args.entry or not args.revision or not sys.stdin.isatty() or not sys.stderr.isatty():
+            return _emit({"ok": False, "error": "interactive_review_required"})
+        text = input("订正后的单行内容：") if args.action == "correct" else ""
+        print(f"操作 {args.action}，输入条目全名 {args.entry!r} 确认：", file=sys.stderr)
+        if sys.stdin.readline().strip() != args.entry:
+            return _emit({"ok": False, "error": "not_confirmed"})
+        return _emit(review.decide(home, args.entry, args.action, args.revision,
+                                   text=text, ref=args.ref, until=args.until))
+    except (OSError, ValueError, TypeError, KeyError, EOFError):
+        return _emit({"ok": False, "error": "invalid_input_or_unavailable"})
 
 
 def _cmd_trace(args: argparse.Namespace) -> int:
@@ -165,7 +190,7 @@ def _cmd_method(args: argparse.Namespace) -> int:
             risk=args.risk, body=args.body or ""))
     if args.method_command == "outcome":
         return _emit(evolution.record_outcome(
-            home, args.id, ok=args.ok, evidence=args.evidence or "",
+            home, args.id, ok=args.ok, evidence=args.evidence or "", proof=args.proof or "",
             attempt_family=args.attempt_family or "", agent=args.agent or "",
             note=args.note or ""))
     if args.method_command == "list":
@@ -202,14 +227,24 @@ def _cmd_blindspot(args: argparse.Namespace) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory",
-        description="dreamory CLI (v0.4.3: search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)",
+        description="dreamory CLI (v0.4.4: search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     doctor = sub.add_parser("doctor", help="只读检查本机记忆文件")
     doctor.add_argument("--home")
     doctor.add_argument("--hosts", action="store_true", help="只读核对已接入的 Codex 和 Claude 配置")
+    doctor.add_argument("--runtime", action="store_true", help="检查夜间日志和最近运行结果")
+    doctor.add_argument("--launch-label", help="只读检查指定的 macOS launchd 任务")
     doctor.set_defaults(func=_cmd_doctor)
+    pr = sub.add_parser("review", help="综合稿来源复核与人工订正")
+    pr.add_argument("action", choices=("list", *review.ACTIONS))
+    pr.add_argument("--entry")
+    pr.add_argument("--revision")
+    pr.add_argument("--ref", default="")
+    pr.add_argument("--until")
+    pr.add_argument("--home")
+    pr.set_defaults(func=_cmd_review)
     trace = sub.add_parser("trace", help="核对原文检索结果的来源")
     target = trace.add_mutually_exclusive_group(required=True)
     target.add_argument("ref", nargs="?", help="原文检索结果中的 source_ref")
@@ -294,6 +329,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     pm_out = msub.add_parser("outcome", help="记一次使用结果（成功必须带证据）")
     pm_out.add_argument("id")
     pm_out.add_argument("--ok", action="store_true", help="本次用成功（缺省记失败）")
+    pm_out.add_argument("--proof", help="evolution/evidence 下的证据文件名（成功必填）")
     pm_out.add_argument("--evidence", help="客观证据（成功必填）")
     pm_out.add_argument("--attempt-family", help="尝试族（晋升去重用）")
     pm_out.add_argument("--agent")

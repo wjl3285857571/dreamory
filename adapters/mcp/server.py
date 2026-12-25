@@ -31,10 +31,10 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from core import blindspot, config, delivery, dream, evolution, inbox, journal, search, storage, strength
+from core import review, blindspot, config, delivery, dream, evolution, inbox, journal, search, storage, strength
 
 SERVER_NAME = "dreaming-mcp"
-SERVER_VERSION = "0.4.3"
+SERVER_VERSION = "0.4.4"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 # 已知协议版本：客户端请求的版本在这些里就回显，否则回退默认值。
 _SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
@@ -172,13 +172,14 @@ class DreamingMCPServer:
             },
             "dreaming_method_outcome": {
                 "name": "dreaming_method_outcome",
-                "description": "方法账本：记一次使用结果，成功必须带客观 evidence 与 attempt_family。",
+                "description": "方法账本：记一次使用结果，成功必须带客观 evidence、proof 文件名与 attempt_family。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id": {"type": "string"},
                         "ok": {"type": "boolean"},
                         "evidence": {"type": "string"},
+                        "proof": {"type": "string", "description": "evolution/evidence 下的证据文件名"},
                         "attempt_family": {"type": "string"},
                         "agent": {"type": "string"},
                         "note": {"type": "string"},
@@ -310,7 +311,7 @@ class DreamingMCPServer:
     def _tool_method_outcome(self, args: dict[str, Any]) -> dict[str, Any]:
         return evolution.record_outcome(
             self._home, str(args.get("id") or ""), ok=args.get("ok"),
-            evidence=args.get("evidence", ""),
+            evidence=args.get("evidence", ""), proof=args.get("proof", ""),
             attempt_family=args.get("attempt_family", ""),
             agent=inbox.current_agent_name() or str(args.get("agent") or ""), note=str(args.get("note") or ""))
 
@@ -357,7 +358,7 @@ class DreamingMCPServer:
         path = (Path(workspace) / delivery.SYNTHESIS_FILENAME if workspace
                 else self._home / "dreams" / delivery.SYNTHESIS_FILENAME)
         try:
-            return path.read_text(encoding="utf-8")
+            return review.visible(self._home, path.read_text(encoding="utf-8"))
         except OSError:
             return ""
 

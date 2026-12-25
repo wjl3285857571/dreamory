@@ -20,13 +20,20 @@ def _days_ago(days: int) -> str:
             - datetime.timedelta(days=days)).isoformat(timespec="seconds")
 
 
+def _proof(home, name):
+    path = home / "evolution/evidence" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("sample report " + name)
+    return name
+
+
 def _seed_eligible(home: Path, method_id: str = "M-demo-001", risk: str = "high",
                    agent: str = "demo") -> None:
     assert evolution.record_method(home, method_id, "示例方法", agent=agent,
                                    risk=risk)["ok"]
     for family in ("fam-a", "fam-b"):
         assert evolution.record_outcome(
-            home, method_id, ok=True, evidence="pytest 12 passed",
+            home, method_id, ok=True, evidence="pytest 12 passed", proof=_proof(home, family),
             attempt_family=family, agent=agent)["ok"]
 
 
@@ -57,12 +64,12 @@ def test_promotion_gates_dedup_family_and_age(tmp_path: Path) -> None:
     # 同一 attempt_family 两次成功只算一次独立成功
     for _ in range(2):
         evolution.record_outcome(tmp_path, "M-demo-001", ok=True,
-                                 evidence="log ok", attempt_family="same")
+                                 evidence="log ok", proof=_proof(tmp_path, "same"), attempt_family="same")
     verdict = evolution.evaluate_promotion(tmp_path, "M-demo-001")
     assert verdict["eligible"] is False
     assert verdict["gates"]["independent_successes"] == 1
     # 第二个独立族但成功太旧（>30 天）仍不过
-    evolution.record_outcome(tmp_path, "M-demo-001", ok=True, evidence="old log",
+    evolution.record_outcome(tmp_path, "M-demo-001", ok=True, evidence="old log", proof=_proof(tmp_path, "other"),
                              attempt_family="other", ts=_days_ago(40))
     verdict = evolution.evaluate_promotion(tmp_path, "M-demo-001")
     assert verdict["gates"]["independent_successes"] == 2
@@ -73,7 +80,7 @@ def test_promotion_gates_dedup_family_and_age(tmp_path: Path) -> None:
 def test_promotion_age_gate_blocks_stale(tmp_path: Path) -> None:
     evolution.record_method(tmp_path, "M-demo-001", "示例", agent="demo")
     for family in ("a", "b"):
-        evolution.record_outcome(tmp_path, "M-demo-001", ok=True, evidence="e",
+        evolution.record_outcome(tmp_path, "M-demo-001", ok=True, evidence="e", proof=_proof(tmp_path, family),
                                  attempt_family=family, ts=_days_ago(31))
     verdict = evolution.evaluate_promotion(tmp_path, "M-demo-001")
     assert verdict["eligible"] is False
@@ -132,7 +139,8 @@ def test_legacy_trial_cards_and_ledger_read_lossless(tmp_path: Path) -> None:
     assert cards[0]["status"] == "trial" and cards[0]["risk"] == "high"
     assert len(cards[0]["events"]) == 2
     verdict = evolution.evaluate_promotion(tmp_path, "M-demo-001")
-    assert verdict["gates"]["independent_successes"] == 1
+    assert verdict["gates"]["independent_successes"] == 0
+    assert verdict["gates"]["unverified_proofs"] == 1
     assert verdict["eligible"] is False
 
 
@@ -260,7 +268,8 @@ def test_real_trial_layout_ignores_template_and_checks_creator(tmp_path):
     legacy.write_text(raw)
     card, = evolution.list_methods(tmp_path)
     assert card["agent"] == "demo"
-    assert evolution.evaluate_promotion(tmp_path, card["id"])["eligible"]
+    assert not evolution.evaluate_promotion(tmp_path, card["id"])["eligible"]
+    assert evolution.evaluate_promotion(tmp_path, card["id"])["gates"]["unverified_proofs"] == 2
     assert not evolution.promote_method(tmp_path, card["id"], approver="demo")["ok"]
     assert legacy.read_text() == raw
 
@@ -278,10 +287,10 @@ def test_timestamp_and_gate_bounds(tmp_path):
     evolution.record_method(tmp_path, mid, "example", agent="demo")
     now = datetime.datetime.now().astimezone().replace(microsecond=0)
     for i, ts in enumerate(["invalid", _days_ago(-1), _days_ago(31)]):
-        evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", attempt_family=str(i), ts=ts)
+        evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", proof=_proof(tmp_path, str(i)), attempt_family=str(i), ts=ts)
     assert not evolution.evaluate_promotion(tmp_path, mid, now=now, min_independent_successes=1,
                                             max_success_age_days=90)["eligible"]
-    evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", attempt_family="new",
+    evolution.record_outcome(tmp_path, mid, ok=True, evidence="log", proof=_proof(tmp_path, "new"), attempt_family="new",
                              ts=(now - datetime.timedelta(days=30)).isoformat())
     assert evolution.evaluate_promotion(tmp_path, mid, now=now)["eligible"]
 

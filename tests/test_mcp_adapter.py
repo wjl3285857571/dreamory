@@ -296,10 +296,13 @@ def test_pyproject_excludes_sync_peer():
 
 def test_method_and_blindspot_e2e(mcp: McpClient):
     mid = "M-demo-010"
+    proof = mcp.home / "evolution/evidence/test.log"
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.write_text("fixture test result")
     assert mcp.call_tool("dreaming_method_record", {
         "id": mid, "agent": "demo", "title": "sample"})["payload"]["ok"]
     assert mcp.call_tool("dreaming_method_outcome", {
-        "id": mid, "ok": True, "attempt_family": "a", "evidence": "test log"})["payload"]["ok"]
+        "id": mid, "ok": True, "attempt_family": "a", "evidence": "test log", "proof": "test.log"})["payload"]["ok"]
     card, = mcp.call_tool("dreaming_method_list", {})["payload"]["methods"]
     assert card["id"] == mid and card["status"] == "trial"
     date = "2026-12-25"

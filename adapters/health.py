@@ -77,3 +77,59 @@ def check_hosts(home: Path) -> dict:
         except (OSError, ValueError, TypeError, AttributeError):
             result[agent] = {"status": "error", "issues": ["config_unavailable"]}
     return result or {"manifest": {"status": "unknown", "issues": ["no_supported_hosts"]}}
+
+
+def runtime(home, label=None):
+    """Read host logs; optionally query an explicitly named macOS launch agent."""
+    import datetime as dt
+    import re
+    import subprocess
+    result = {"status": "unknown", "scheduler": "unknown"}
+    path = home / "dreaming/nightly.log"
+    if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(home.resolve()):
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - 65536))
+            lines = stream.read().decode("utf-8", "replace").splitlines()
+        for line in reversed(lines):
+            match = re.match(r"^\[([0-9-]+ [0-9:]+)\] (.*)", line)
+            if not match:
+                continue
+            stamp, msg = match.groups()
+            state = None
+            if "failed:" in msg or "ok=False" in msg or "invalid synthesis" in msg or "preserved:" in msg:
+                state = "failed"
+            elif "commit " in msg and "ok=True" in msg:
+                state = "committed"
+            elif "no missed dream dates" in msg:
+                state = "idle"
+            elif "Codex start" in msg:
+                state = "started"
+            if state is None:
+                continue
+            age = (dt.datetime.now() - dt.datetime.fromisoformat(stamp)).total_seconds()
+            result.update(last_event=state, timestamp=stamp, stale=age > 36*3600)
+            result["status"] = "error" if state == "failed" or age > 36*3600 else (
+                "unknown" if state == "started" or age < 0 else "ok")
+            date = re.search(r"\b\d{4}-\d\d-\d\d\b", msg)
+            if date:
+                result["diary_present"] = (home / "dreams" / (date[0] + ".md")).is_file()
+            break
+    if label:
+        if not re.fullmatch(r"[a-zA-Z0-9][.a-zA-Z0-9_-]{0,199}", label):
+            return {"status": "error", "scheduler": "invalid_label"}
+        if not Path("/bin/launchctl").exists():
+            if result["status"] != "error":
+                result["status"] = "unknown"
+            return result
+        try:
+            proc = subprocess.run(["/bin/launchctl", "list", label], capture_output=True,
+                                  text=True, timeout=5, check=False)
+            code = re.search(r'"LastExitStatus"\s*=\s*(-?\d+)', proc.stdout)
+            running = bool(re.search(r'"PID"\s*=\s*\d+', proc.stdout))
+            result.update(scheduler="unavailable" if proc.returncode else "loaded",
+                          running=running, last_exit=int(code[1]) if code else None)
+            if proc.returncode or (code and int(code[1])):
+                result["status"] = "error"
+        except (OSError, subprocess.TimeoutExpired):
+            result["status"] = "error"
+    return result

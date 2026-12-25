@@ -26,6 +26,7 @@ the prefetch thread itself via ``spawn_context_thread``).
 from __future__ import annotations
 
 import datetime
+from . import review
 import hashlib
 import json
 import os
@@ -270,7 +271,9 @@ class SynthesisDelivery:
                 cached = self._prepared.get(key)
                 if cached is not None and not cached["consumed"]:
                     fingerprint = self._fingerprint(self._synthesis_path(config))
-                    if fingerprint is not None and fingerprint == cached["fingerprint"]:
+                    if (fingerprint is not None and fingerprint == cached["fingerprint"]
+                            and not (self._dreaming_dir.parent / "dreams/reviews.jsonl").exists()
+                            and not (self._dreaming_dir.parent / "dreams/changes").exists()):
                         cached["consumed"] = True
                         if cached.get("record") is not None:
                             self._commit_state(key, cached["record"], len(cached["text"]))
@@ -338,7 +341,7 @@ class SynthesisDelivery:
         raw = ""
         if syn_exists:
             try:
-                raw = path.read_text(encoding="utf-8")
+                raw = review.visible(self._dreaming_dir.parent, path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError) as exc:
                 self._log(f"SYNTHESIS unreadable at {path}: {exc!r}")
                 return "", fingerprint, None

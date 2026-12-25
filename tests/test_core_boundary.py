@@ -58,7 +58,7 @@ def test_core_imports_only_stdlib_and_relative():
         "__future__", "json", "os", "datetime", "hashlib", "re", "shutil",
         "sqlite3", "threading", "pathlib", "typing", "dataclasses", "sys",
         "collections", "contextlib", "ctypes", "errno", "fcntl", "math",
-        "msvcrt", "platform", "subprocess", "time", "tempfile",
+        "msvcrt", "platform", "subprocess", "time", "tempfile", "stat",
     }
     offenders: list[str] = []
     for py in _core_py_files():

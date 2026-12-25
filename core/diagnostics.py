@@ -5,7 +5,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from . import corrections, dream, evolution
+from . import corrections, dream, evolution, review
 
 
 def _local(home, path):
@@ -76,10 +76,22 @@ def _ledger(home):
     return {"status": "ok" if entries else "unknown", "events": entries}
 
 
+def _reviews(home):
+    records = review._load(home)
+    path = _local(home, home / "dreams/SYNTHESIS.md")
+    if not path.is_file():
+        return {"status": "error" if records else "unknown"}
+    rows = list(review._entries(home, path.read_text(encoding="utf-8"), records))
+    changed = sum(r["state"] == "changed" for r in rows)
+    return {"status": "error" if changed else "ok", "changed": changed,
+            "withdrawn": sum(r["state"] == "withdraw" for r in rows),
+            "expired": sum(r["state"] == "expired" for r in rows)}
+
+
 def doctor(home: Path) -> dict:
     checks = {}
     for name, inspect in (("capture", _capture), ("corrections", _corrections),
-                          ("synthesis", _synthesis), ("nightly", _nightly), ("ledger", _ledger)):
+                          ("synthesis", _synthesis), ("nightly", _nightly), ("ledger", _ledger), ("reviews", _reviews)):
         try:
             checks[name] = inspect(home)
         except (ValueError, OSError, TypeError, KeyError, OverflowError, RuntimeError):

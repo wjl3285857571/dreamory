@@ -5,7 +5,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from . import dream, search
+from . import dream, review, search
 
 
 
@@ -35,7 +35,8 @@ def trace_entry(home: Path, name: str) -> dict:
         syn = home / "dreams" / dream.SYNTHESIS_FILENAME
         if syn.is_symlink() or syn.parent.is_symlink():
             raise ValueError
-        lines = syn.read_text(encoding="utf-8").splitlines()
+        raw = syn.read_text(encoding="utf-8")
+        lines = raw.splitlines()
         matches = [e for e in dream._synthesis_spans(lines)["entries"] if e["name"] == name]
         if len(matches) != 1:
             return {"ok": False, "status": "ambiguous" if matches else "not_found"}
@@ -50,6 +51,17 @@ def trace_entry(home: Path, name: str) -> dict:
             timeline.append({"date": date, "op": action})
         report = {"ok": False, "status": "unverified", "history": timeline,
                   "has_latest_ref": bool(events and events[-1][1].get("source_ref"))}
+        reviewed = review.status(home, raw, name)
+        if reviewed and reviewed["state"] in ("changed", "withdraw", "expired"):
+            return dict(report, status=reviewed["state"])
+        if reviewed and reviewed["ref"]:
+            result = search.RawSearch(home).trace(reviewed["ref"])
+            if not result["ok"]:
+                return dict(report, status=result["error"])
+            return dict(report, ok=True, status="linked", source=result, scope="manual",
+                        source_kind="unknown", has_latest_ref=True)
+        if reviewed and reviewed["corrected"]:
+            return dict(report, status="corrected")
         if not events:
             return report
         # Compare the recorded edit chain. A full rewrite can also explain a gap.
