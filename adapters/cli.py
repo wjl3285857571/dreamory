@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint for dreamory v0.4.2 operations.
+"""Unified CLI entrypoint for dreamory v0.4.3 operations.
 
 Subcommands:
 - ``dreamory search <query>``   — BM25 + multi-filter read-only search (incl. RETIRED)
@@ -177,7 +177,7 @@ def _cmd_blindspot(args: argparse.Namespace) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory",
-        description="dreamory CLI (v0.4.2: search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)",
+        description="dreamory CLI (v0.4.3: search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

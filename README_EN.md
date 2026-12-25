@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://img.shields.io/badge/tests-444%20passed-brightgreen.svg" alt="Tests: 444 passed" />
-    <img src="https://img.shields.io/badge/version-0.4.2-orange.svg" alt="Version: 0.4.2" />
+    <img src="https://img.shields.io/badge/version-0.4.3-orange.svg" alt="Version: 0.4.3" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>

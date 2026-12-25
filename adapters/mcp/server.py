@@ -34,7 +34,7 @@ from typing import Any, Callable, Optional
 from core import blindspot, config, delivery, dream, evolution, inbox, journal, search, storage, strength
 
 SERVER_NAME = "dreaming-mcp"
-SERVER_VERSION = "0.4.2"
+SERVER_VERSION = "0.4.3"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 # 已知协议版本：客户端请求的版本在这些里就回显，否则回退默认值。
 _SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
