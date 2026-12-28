@@ -1349,9 +1349,10 @@ def dream_commit(date: Optional[str] = None, home: Optional[Path | str] = None,
         return {"ok": False, "errors": [f"dream_commit failed: {exc!r}"]}
 
 
-def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[str, Any]:
+def _dream_commit(home: Path, date: str, protected_names: Any = None, *,
+                  defer_capacity: bool = False, trial: Optional[Path] = None) -> dict[str, Any]:
     dreams_dir = home / "dreams"
-    staging = home / "dreaming" / STAGING_DIRNAME / date
+    staging = trial or home / "dreaming" / STAGING_DIRNAME / date
     errors: list[str] = []
 
     # -- pinned 名单自动载入（合并显式 protected_names）；空名单 = 无约束 ---------
@@ -1517,7 +1518,16 @@ def _dream_commit(home: Path, date: str, protected_names: Any = None) -> dict[st
                     commit_meta = loaded_meta
 
     if errors:
+        # Only a pure size rejection may enter the opt-in second pass. All other
+        # checks (including repair, pinned entries and provenance) remain mandatory.
+        if defer_capacity and all(re.fullmatch(
+                r"(?:增量应用后综合稿|SYNTHESIS\.md )超硬顶: \d+ B > \d+ B", e) for e in errors):
+            return {"ok": False, "date": date, "capacity_only": True, "errors": errors}
         return _commit_fail(home, date, errors, incremental=incremental)
+
+    if incremental and order is not None and order.get("_archive_edits"):
+        from . import capacity
+        capacity.publish_edits(home, order["_archive_edits"])
 
     # -- 退休搬移落盘：整份体检过关后才写 RETIRED.md / 摘 retire_state 账 ---------
     # apply_change_order 只把搬移结果暂存在变更单上，没有在这里落盘，就是为了这一道。
@@ -2194,6 +2204,8 @@ def _apply_increment(home: Path, date: str, changes_path: Path,
     """增量通道的校验：通道合法 → 变更单合法 → 应用 → 体检。任何一步不过返回错误列表
     （``new_text`` 为空串，现行综合稿不动）。"""
     order = _load_json(changes_path, None, home)
+    if isinstance(order, dict) and any(k.startswith("_") for k in order):
+        return "", None, ["变更单不得包含内部暂存字段"]
     if isinstance(order, dict) and "no_change" in order:
         if order.get("no_change") is not True or order != {"date": date, "ops": [], "no_change": True}:
             return "", None, ["本日无变更须日期一致、ops 为空且无额外字段"]
@@ -2221,8 +2233,17 @@ def _apply_increment(home: Path, date: str, changes_path: Path,
     mode = dream_mode(home, date)
     if mode["mode"] == "full":
         return "", None, [f"今晚须走整份（深梦：{mode['reason']}），不收 {CHANGES_FILENAME}"]
-    new_text, errors = apply_change_order(
-        current.read_text(encoding="utf-8", errors="replace"), order, date, home=home)
+    from . import capacity
+    baseline = current.read_text(encoding="utf-8")
+    try:
+        transformed, planned = capacity.plan_edits(home, baseline, order)
+    except (ValueError, OSError, AttributeError, TypeError, KeyError):
+        return "", None, ["归档正文或变更无法核实，请复核"]
+    new_text, errors = apply_change_order(baseline, transformed, date, home=home)
+    if "_retired_staged" in transformed:
+        order["_retired_staged"] = transformed["_retired_staged"]
+    if planned:
+        order["_archive_edits"] = planned
     if errors:
         return "", None, errors
     return new_text, order, synthesis_health_errors(new_text, protected_names or ())

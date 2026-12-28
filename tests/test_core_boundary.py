@@ -55,7 +55,7 @@ def test_core_has_no_forbidden_imports():
 def test_core_imports_only_stdlib_and_relative():
     """core/ 顶层 import 只能来自标准库或包内相对引用（from .）。"""
     stdlib_ok = {
-        "__future__", "json", "os", "datetime", "hashlib", "re", "shutil",
+        "__future__", "json", "os", "datetime", "hashlib", "re", "shutil", "base64",
         "sqlite3", "threading", "pathlib", "typing", "dataclasses", "sys",
         "collections", "contextlib", "ctypes", "errno", "fcntl", "math",
         "msvcrt", "platform", "subprocess", "time", "tempfile", "stat",

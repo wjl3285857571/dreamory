@@ -280,7 +280,8 @@ def _snippet(text: str, term: str, context: int = SNIPPET_CONTEXT) -> str:
 class RawSearch:
     """只读检索器。没有任何写路径（无 open('w')、无 os.replace、无 mkdir）。"""
 
-    def __init__(self, home: Path | str) -> None:
+    def __init__(self, home: Path | str, *, reader=None) -> None:
+        self._reader = reader
         self._home = Path(home)
         self._dreaming_dir = self._home / "dreaming"
         self._dreams_dir = self._home / "dreams"
@@ -305,6 +306,16 @@ class RawSearch:
     ) -> dict[str, Any]:
         """检索综合稿、冷库、raw 档案馆与 journal/inbox，返回带来源层与出处的结果；永远不写文件。"""
         try:
+            if self._reader is not None:
+                # 无独立授权的时间窗、原文、记事、冷库及未识别来源，一律不能回退为 all。
+                rows = []
+                if (source in (None, "synthesis", "all") and not any((agent, path, since, until))
+                        and isinstance(query, str) and query.strip() and max_results > 0 and max_chars > 0):
+                    rows = self._reader.read(query, budget=min(65536, max_chars))
+                hits = [dict(item, kind="synthesis", snippet=item["text"], entry=item.get("title", ""))
+                        for item in rows[:max_results]]
+                return dict(ok=True, source=SOURCE_MARK, hits=len(rows), returned=len(hits),
+                            truncated=len(hits) < len(rows), results=hits)
             return self._search(
                 query,
                 since,
@@ -333,6 +344,9 @@ class RawSearch:
         query = args.get("query")
         if not isinstance(query, str) or not query.strip():
             return {"ok": False, "error": "missing required arg: query"}
+        if self._reader is not None and any(k in args and not isinstance(args[k], str)
+                                            for k in ("source", "agent", "path", "since", "until")):
+            return {"ok": False, "error": "invalid filter", "results": []}
         include_retired = args.get("include_retired")
         return self.search(
             query.strip(),
@@ -445,6 +459,10 @@ class RawSearch:
                 if not fuzzy or bm25 <= 0.0:
                     continue
             score = (bm25 + (3.0 if exact else 0.0)) * boost
+            if item.get("kind") == "synthesis" and len(item.get("text", "")) > max_chars > 0:
+                term = _best_term_for_snippet(text, terms)
+                item["text"] = item["snippet"] = _snippet(text, term)[:max_chars]
+                item["excerpt"] = True
             if "snippet" not in item:
                 term = _best_term_for_snippet(text, terms)
                 item["snippet"] = _snippet(text, term)
@@ -507,7 +525,14 @@ class RawSearch:
                     body_lines = list(lines[start + 1:end])
                     while body_lines and not body_lines[-1].strip():
                         body_lines.pop()
-                    full_text = f"### {title}\n" + "\n".join(body_lines) if body_lines else f"### {title}"
+                    body = "\n".join(body_lines)
+                    if body.startswith("〔详见归档 "):
+                        from .capacity import expand
+                        try:
+                            body = expand(self._home, title, body)
+                        except (ValueError, OSError, KeyError, TypeError):
+                            continue
+                    full_text = f"### {title}\n" + body if body else f"### {title}"
                     haystack = f"{section}\n{full_text}"
                     if path_filter and path_filter not in haystack.lower():
                         continue
@@ -578,6 +603,8 @@ class RawSearch:
 
     def trace(self, ref: str, show_text: bool = False) -> dict:
         """Resolve only current records under the same root. Never interpret a ref as a path."""
+        if self._reader is not None:
+            return {"ok": False, "error": "unavailable"}
         if not re.fullmatch(r"[0-9a-f]{64}", ref):
             return {"ok": False, "error": "invalid_ref"}
         roots = [self._dreaming_dir / directory for directory, _ in RAW_SOURCES]

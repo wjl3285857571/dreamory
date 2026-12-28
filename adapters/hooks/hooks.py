@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from adapters import readgate
 from core import config, delivery, journal, locking, storage, strength
 
 EVENT_SESSION_START = "SessionStart"
@@ -47,10 +48,12 @@ def resolve_home(cli_home: Optional[str]) -> Path:
 # ---------------------------------------------------------------------------
 # SessionStart：开场递送
 # ---------------------------------------------------------------------------
-def session_start(hook_input: dict[str, Any], home: Path | str) -> str:
+def session_start(hook_input: dict[str, Any], home: Path | str, *, reader=None) -> str:
     """开场递送：统一五段简报（索引 / 近期变化 / DREAM / daily / 记事增量）。"""
     home = Path(home)
     sid = str(hook_input.get("session_id") or "")
+    if reader is not None:
+        return delivery.assemble_delivery(home, sid, {}, reader=reader)
     cfg, err = config.load_config(home)
     if err:
         cfg = {}
@@ -190,12 +193,12 @@ def stop(hook_input: dict[str, Any], home: Path | str) -> None:
 # ---------------------------------------------------------------------------
 # 宿主无关原语（供任意支持 Hook 的 Agent 自行桥接调用）
 # ---------------------------------------------------------------------------
-def deliver(session_id: str, home: Path | str, *, with_rules: bool = False) -> str:
+def deliver(session_id: str, home: Path | str, *, with_rules: bool = False, reader=None) -> str:
     """宿主无关递送原语：返回当前会话应注入的记忆文本（无更新则返回空串）。
 
     ``with_rules=True`` 时在末尾附加精简版「即时记事提醒」（不走去重，即使本轮记忆无更新也会返回）。
     """
-    text = session_start({"session_id": str(session_id or "")}, home)
+    text = session_start({"session_id": str(session_id or "")}, home, reader=reader)
     if not with_rules:
         return text
     base = text.rstrip()
@@ -267,6 +270,11 @@ def run_hook(hook_input: dict[str, Any], home: Path | str) -> Optional[str]:
     return None
 
 
+def _with_reminder(value):
+    reminder = "重要变化用 dreaming_record 记一句，不含凭证或隐私。"
+    return value + "\n\n" + reminder if value else reminder
+
+
 def _main_deliver(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory-hooks deliver",
@@ -278,8 +286,19 @@ def _main_deliver(argv: list[str]) -> int:
                         help="在末尾附加精简版「即时记事提醒」（不走去重，便于每轮 Hook 提醒调用 dreaming_record）")
     parser.add_argument("--json", action="store_true", dest="as_json",
                         help='以 JSON 输出 {"text": "..."}')
+    readgate.flags(parser)
     args = parser.parse_args(argv)
     home = resolve_home(args.home)
+    reader = readgate.reader(args)
+    if reader is not None:
+        def render(value):
+            if args.with_rules:
+                value = _with_reminder(value)
+            return (json.dumps({"text": value}, ensure_ascii=False) if args.as_json else value) + "\n"
+        text = reader.deliver(args.session_id, wrap=render)
+        if text or args.with_rules:
+            reader.emit(lambda: print(render(text), end="", flush=True), sid=args.session_id)
+        return 0
     text = deliver(args.session_id, home, with_rules=args.with_rules)
     if args.as_json:
         sys.stdout.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
@@ -319,6 +338,35 @@ def _main_capture(argv: list[str]) -> int:
     return 0
 
 
+def _protected_hook(reader, event, payload, *, with_rules=False):
+    """宿主类型、专题、预算由本地启动器锁定，事件只提供会话与问题。"""
+    from adapters.shadow import _identity, hook_response
+    if os.environ.get("DREAMORY_IN_DREAM") == "1":
+        return
+    if reader.host == "codex":
+        prompt_event = "UserPromptSubmit"
+        sid = _identity(payload, "session_id", "thread_id")
+    elif reader.host == "antigravity":
+        prompt_event = "PreInvocation"
+        sid = _identity(payload, "sessionId", "conversationId")
+    else:
+        return
+    if event not in (EVENT_SESSION_START, prompt_event) or not sid:
+        return
+    query = payload.get("prompt") if event == prompt_event else ""
+    if not isinstance(query, str) or (event == prompt_event and not query.strip()):
+        return
+
+    def render(value):
+        if with_rules:
+            value = _with_reminder(value)
+        return json.dumps(hook_response(reader.host, event, value), ensure_ascii=False) + "\n"
+
+    text = reader.deliver(sid, query, wrap=render)
+    if text or with_rules:
+        reader.emit(lambda: print(render(text), end="", flush=True), sid=sid)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list and args_list[0] == "deliver":
@@ -338,6 +386,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--event",
         help="覆盖事件名（缺省从 stdin 的 hook_event_name 读）",
     )
+    parser.add_argument("--with-rules", action="store_true", help="受保护模式附上精简记事提醒")
+    readgate.flags(parser)
     args = parser.parse_args(args_list)
     home = resolve_home(args.home)
 
@@ -348,6 +398,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         hook_input = {}
     if not isinstance(hook_input, dict):
         hook_input = {}
+    reader = readgate.reader(args)
+    if reader is not None:
+        event = hook_input.get("hook_event_name") or args.event
+        if not args.event or args.event == event:
+            _protected_hook(reader, event, hook_input, with_rules=args.with_rules)
+        return 0
     if args.event:
         hook_input["hook_event_name"] = args.event
 

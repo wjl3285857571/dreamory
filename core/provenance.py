@@ -64,13 +64,15 @@ def trace_entry(home: Path, name: str) -> dict:
             return dict(report, status="corrected")
         if not events:
             return report
+        from .capacity import expand
+        body = expand(home, name, body)
         # Compare the recorded edit chain. A full rewrite can also explain a gap.
         known = None
         for _, change in events:
             if change["op"] == "add":
                 if known is not None:
                     return dict(report, status="history_conflict")
-                known = change["body"]
+                known = expand(home, name, change["body"])
             elif change["op"] == "modify" and known is not None:
                 if not change["old"] or change["old"] not in known:
                     return dict(report, status="history_conflict")
@@ -84,6 +86,8 @@ def trace_entry(home: Path, name: str) -> dict:
             report["status"] = "review_required"
             return report
         expected = op.get("body" if op["op"] == "add" else "new")
+        if op["op"] == "add" and expected:
+            expected = expand(home, name, expected)
         if op.get("section") != entry["section"] or not expected or expected.strip() not in body:
             report["status"] = "content_changed"
             return report

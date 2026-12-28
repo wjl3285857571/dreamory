@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://github.com/wjl3285857571/dreamory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
-    <img src="https://img.shields.io/badge/version-0.4.4-orange.svg" alt="Version: 0.4.4" />
+    <img src="https://img.shields.io/badge/version-0.4.7-orange.svg" alt="Version: 0.4.7" />
   </p>
   <p><strong>English</strong> | <a href="README.md">简体中文</a></p>
 </div>
@@ -30,7 +30,13 @@ It is not a "record everything automatically" bot: **memory writes are a sourced
 4. **List without judging** — each night's dream also reconciles: it compares the host's own memory files against the synthesis entry by entry and reports duplicates and conflicts as a list for the user to decide. It never edits the host's files.
 5. **Honest capability tiers** — the capability gaps between the three adapter tiers are documented item by item; what a tier lacks is written down, and the test suite treats that honesty as a contract.
 
+## Protected reads in v0.4.7
+
+Host-specific reads are opt-in. A private snapshot keeps project links separate from access grants. Hooks, MCP and search only return approved revisions when bound to the read gate. Operators can stop delivery or fall back to approved core entries. Keep a single writer for raw turns. See the [API guide](docs/CORE_API.md).
+
 ## Quickstart
+
+To install this exact GitHub release, run `pip install "git+https://github.com/wjl3285857571/dreamory.git@v0.4.7"`. Installation alone does not migrate data or switch a host. The examples below cover general installation.
 
 ```bash
 # Install core + Native API / MCP / hooks adapters

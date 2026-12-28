@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://github.com/wjl3285857571/dreamory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
-    <img src="https://img.shields.io/badge/version-0.4.4-orange.svg" alt="Version: 0.4.4" />
+    <img src="https://img.shields.io/badge/version-0.4.7-orange.svg" alt="Version: 0.4.7" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -30,7 +30,200 @@
 4. **只列不裁**——每晚的梦顺带做一次对账：把宿主自维护的记忆文件与综合稿逐条比对，重复与冲突只列成清单报告呈使用者裁决，绝不动对方文件一个字。
 5. **能力降级如实写**——三档适配层的能力差逐项写在文档里，缺什么写什么；这份「如实」本身也被测试当作契约在验。
 
+## 分层迁移预演（v0.4.7）
+
+`dreamory shadow --home /path/to/dreamory --supplement /path/to/second-home`
+仅在临时目录中建立影子副本，校验后清理，标准输出只有计数、状态和代号。
+第二来源可省略。源目录需含 `dreams/SYNTHESIS.md`。单独运行此命令不会接管宿主钩子、夜间写入或对话递送。
+
+- 只读清单见 `core/shadow.py::PATTERNS`，覆盖综合稿、日记、归档、原始会话、订正、待核及部分镜像和账本。
+  不含宿主原生记忆、运行配置、数据库等，不能替代整机备份。要求源在取样时保持稳定，源发生变化应重试。
+- 需要保留原文时显式指定 `--output /private/shadow`，使用与源分离的专用私有目录（POSIX 0700），不要放在代码仓库、同步盘或共享目录内。
+  每一代都是完整副本，含个人原文，未另加密。代号是完整性摘要，不是签名。相同输入复用同一代。
+- 后续可加 `--previous /private/shadow/<代号>`。对比逐行摘要并重建全量视图，非增量复制。
+  `rewritten_files` 表示旧前缀断裂，须复核；不自动合并。源路径与来源标签需保持一致。
+- 未确认的综合稿条目按来源和原章节分组待核，分组不自动授予共享权限。空核心稿只表示没有已批准的路由。撤回、过期条目不进可读视图。
+  同标题不同正文列冲突；相同正文不据此认定为独立证据。会话来源匹配只有提示作用。
+- 测试接口 `build(routes=...)` 接受按条目 ID 绑定的版本和目标（core、topics/名称、agents/名称）。
+  仅用于受控回放。检索 `probe` 按字节约束 JSON 返回量，未测模型计费。
+  `Rehearsal` 的开关只在内存里模拟。不得把用户输入、检索文本、路径名或模拟开关用作宿主鉴权。
+
+### 容量与检索演练
+
+在 `shadow` 参数后加 `--compact-preview`。命令从已校验的快照建立一次性工作副本，尝试把综合稿降到 32 KiB 内。
+按正文大小转存普通条目，保留索引和原始版本。固定条目、已复核及带到期日的条目不参加自动转存。
+完成后按原顺序逐条回读并比较正文。目标无法达到时查看 `target_met`，禁止把副本覆盖到工作目录。
+
+分类结果仅是关键词线索。提议、历史和不确定信息都不自动成为事实。受控测试可以使用 `supersede`
+把同范围内两条已复核版本建立替代关系；继续构建时需传入上一代，才能继承旧版本的排除记录。
+离线 `adapters.shadow.Session` 固定宿主、专题与分词器，测量包含来源 ID 的序列化结果，不含宿主原生提示。
+仅在会话内去重，需为新一代重新建立会话，不能当作权限服务或计费接口。
+
+候选执行器可显式调用 `adapters.nightly.commit(home, date)`。只对纯容量拒收尝试分流，
+仅处理纯新增增量或整稿里的新增非固定条目。原始整批以私有文件保存到 `dreaming/capacity/`，
+同一批次可以重复校验。指针随可见条目按需检索，复制时须连同该目录一起保留。
+无法容纳指针、改写旧正文或输入漂移时保留现场，必须复核，不能把 pending 计作成功。
+正式入口 `dream_commit` 的默认拒收契约不变。此处不提供跨进程宿主鉴权或跨文件事务保证。
+
+### 复核与中断演练
+
+执行 `dreamory shadow-review /private/shadow/<代号>` 可查看待核信息，默认隐藏标题和正文。
+仅在私人终端使用 `--interactive` 逐项查看和确认。决定存入新快照，旧快照和原库保留。
+复核只决定预演中的放置范围。归档修改要求原文唯一匹配，保留旧版本，无法核对时停止。
+
+离线 `adapters.shadow.BoundSession` 在建立会话时绑定宿主、可读专题、会话和计数器。外部事件不能授权专题。
+身份字段缺失或矛盾时不递送。快照损坏或在同一目录中被新版替代后停止递送，使用核对过的最新快照重新建立会话。
+在普通问答中排除带有明确建议、引文、旧状态或未确认线索的条目。明确查阅这类材料时，片段带 `context_only` 标记。
+这些是启发式规则，仍会漏判。完整原文只供有权的复核者查看。
+
+- Codex 和 Antigravity 的候选入口把响应结构及字符串转义计入片段预算。Hermes 只计补充文本，可排除与原生列表一致的片段。
+  宿主另加的规则、动态和原生提示须单独计量。来源 ID 证明片段来自哪一项，不证明陈述真实。
+- 默认在当前进程内去重。每轮重新启动的测试程序可显式传入 `state_dir`，指定与快照分离的专用私有目录。
+  去重文件只存摘要值，按宿主、会话、版本和授权专题隔离。限制目录访问并纳入清理计划。
+  去重只记录候选结果已经生成。进程若在记录成功之后、调用方收到结果之前中断，可能漏发。
+- 单来源重放用 `adapters.nightly.replay`。多个来源同一晚用
+  `adapters.nightly.replay_batch(上代目录, 日期, {来源名: 暂存目录})` 一次提交全部输入。
+  在副本中逐源校验，核对原始输入和索引，全部成功才以一次目录改名交付。保留原输入，用原上代和相同输入重试。
+  不同结果争用同一上代时拒绝分叉。发现来源漂移、日志截断或版本冲突时必须重新核对。
+- `shadow` 与 `shadow-review` 可传 `--max-bytes`，重放接口可传 `max_bytes`。
+  保留文件超限时停止生成新版，命令行报 `snapshot_limit_exceeded`。不删除旧版。
+  `storage` 分列已保留的代数与文件大小、临时目录数和临时文件字节。
+  限额按调用指定，包含遗留工作副本，不含本次构建峰值、去重目录和文件系统开销。
+  进程硬中断可能留下含原文的 `.work-*` 目录。具备内核锁和安全递归清理的平台，在同一任务重试成功后
+  仅回收归属匹配、已释放锁且不含独有快照的副本。旧目录、可疑链接、外来文件与输入目录保留待核。
+
+#### 只在私有副本核对历史记录
+
+隔离归档包含 `dreaming/raw/`、早期 `raw/codex/`、采集偏移和已有的订正。
+`adapters.history.prepare` 只处理操作者圈定的主会话，按任务开始、最终回答及完成回执逐轮核对。
+原始文件和旧订正保留不动。每个确证的匹配只引用对应那一次旧记录，差异另存于 `dreaming/history/`。
+无来源、未配齐、中止和未匹配记录均不自动递送。补录视图含真实正文，禁止随代码分发。
+详见 [历史核对接口](docs/CORE_API.md#历史核对接口)。
+
+### 单宿主受保护读取与安全回退（v0.4.7，需显式启用）
+
+默认不开启。只在独立、私有、已核对的副本演练。一个库绑定一个宿主和一组专题。
+登记不批准任何条目。先用 `shadow-review` 复核具体版本，保留完整父子链。
+下例的 `STORE`、`SOURCE` 和 `GEN` 分别指专用版本库、隔离来源和可信的完整最新代号。
+
+```sh
+dreamory read-gate "$STORE" enroll --host codex --generation "$GEN" --source-home "$SOURCE" --topic work
+dreamory read-gate "$STORE" candidate --host codex --generation "$GEN"
+dreamory read-gate "$STORE" status --host codex
+# 撤销本宿主全部旧会话，切到当前核准核心。也可以用 stop 停止所有递送。
+dreamory read-gate "$STORE" fallback --host codex
+```
+
+- 可信启动器必须同时给 `dreamory-hooks` 和 `dreamory-mcp` 传入固定的
+  `--read-store "$STORE" --read-host codex --home "$SOURCE"`。不得从提示词、工具参数或记忆正文取权限。
+  Codex 的 SessionStart 和 UserPromptSubmit 事件通过 stdin 输入，后者按 prompt 选片段。
+  只将读取事件交给此入口。Stop 的原有采集器保留一份。不要并行接通无保护的读取器。
+- 读写分开。首次读取提供核准且无时限的核心项。候选模式还可在预算内补充与同源记事正文一致、已获准的 24 小时近况和 7 天内待办，各至多一条。
+  按需检索仅查核准核心、已登记专题和本宿主专属项。项目关联不会改变读取权限。详见 [来源核实与接续](docs/CORE_API.md)。
+  安全回退只保留核准核心中的普通条目。原始问答、记事、冷库和收件箱未逐条获准，受保护查询和资源均不返回。
+  搜不到就留空。命令行 `search`、`trace` 可使用相同绑定，原文追溯在受保护模式关闭。
+- Codex 保留原采集时，给受保护 MCP 追加 `--legacy-writer "$OLD_MCP"`。该参数指向旧程序的绝对路径。
+  此时只公开检索、拉取和记事。仅把记事转交旧程序，停读时仍可记事。超时须对账，不能自动补写。
+  未指定旧程序时，通用 MCP 仍提供本地记事和原文写入。只允许一个正式采集入口。
+- 登记时给出 `--source-home` 可监测原综合稿、变更、订正、采集偏移和复核记录。
+  正常追加问答和记事允许，登记过的前缀被替换或截短就停读。
+  发现变化、版本缺失、身份不符或损坏即停读。更新后的代须重新核对再开启。
+  管理状态位于库内 `.read-epoch` 及库旁同名加 `.gate` 的私有目录。两处须匹配，旧库或旧指针都不能单独恢复权限。
+- 切换后需重新启动读取进程并新建会话。已进入对话的文本无法追回。本机读者和文件权限须可信，
+  摘要用于检错，不能抵御同时篡改库、启动器和外部状态的主体。保留旧系统读写的其他宿主不在该保护范围内。
+  未传绑定的旧命令保留原行为，不能作为回退命令。
+
+#### 单来源跨夜更新
+
+旧系统更新综合稿后先停读。`stage` 使用登记过的来源和完整上代号，仅在副本中保留可核验的历史视图、
+复核记录和版本未变的原授权。新增、变更和恢复项不自动获批。两边复核记录分叉、订正不符或原文前缀损坏时
+保留原件并停读，禁止另起空库绕开撤回。只用相同输入和上代号重试中断的任务。
+
+```sh
+dreamory read-gate "$STORE" stage --host codex --generation "$GEN"
+# 把本次返回的 generation 作为 NEXT，在私有终端核对差异。阶段结束时仍停读。
+dreamory shadow-review "$STORE/$NEXT"
+# 只有核准并再核对同一来源后才显式开启，随后换新会话。
+dreamory read-gate "$STORE" candidate --host codex --generation "$NEXT" --refresh-source
+```
+
+### 版本线索与夜间复核（v0.4.6，隔离预演）
+
+一个条目用来源和标题定位，版本另行核对。改名、派生关系和生效日期由复核者明确提供。
+同标题或同文不自动合并。只有原话与条目正文一致、整条证据可核对、来源是用户直接陈述，并且确有决定线索时，
+才会标记 `direct_statement`。它仅说明该条原话存在，不能代替审批。
+
+`adapters.shadow_review.revise` 在同一私有目录内建立下一代，保留原库。
+下面的变量取自操作者已核对的 `inventory` 结果。示例假设两项版本都在本代，且可以进入同一专题。
+
+```python
+from adapters.shadow_review import revise
+from core import lineage
+
+current = revise(
+    generation,
+    {source_id: (source_rev, "topics/project"), note_id: (note_rev, "topics/project")},
+    annotations={source_id: (source_rev, {
+        "aliases": ["项目简称"],
+        "proposed_at": "2026-01-02T09:00:00+08:00",
+        "effective_at": "2026-01-03T10:00:00+08:00",
+    })},
+    dependencies={note_id: (note_rev, {source_id: source_rev})},
+)
+history = lineage.timeline(current, source_id)
+visible = lineage.lookup(current, source_id, agent="codex", topics=["project"])
+```
+
+- 别名仅保存规范化摘要，精确匹配多个可见条目时拒绝返回。时间戳必须有时区。未提供的时间保持未知。
+  按日期读用 `lookup(..., when="2026-01-04T12:00:00+08:00")`。只有明确的生效时间、替代链和可见范围均满足才返回历史正文。
+  时间线默认只列版本、日期、范围和关系。已撤回或被纠正的内容不可通过查历史重新递送。
+- 替代关系沿用 `supersede={旧ID: (旧版本, 新ID, 新版本)}`，也支持用上一代对照同标题的版本变化。
+  范围须一致。派生关系绑定具体版本，有多个来源时必须全部通过。依赖环、过期版本、来源失效、跨范围传播都无法放行。
+  通过同文、同一可核对来源和已声明的依赖追踪影响。未建立关联的自由改写仍需人工辨认。
+- 持续使用私有快照库和可信的最新一代。回放不能截短人工复核记录，也不能跳过上代重新授予旧权限。
+  恢复时保留最新复核记录和关系，在隔离目录重建、复验再考虑接入。孤立备份无法推断后来发生的撤回。
+- `adapters.nightly.replay_batch` 返回 `review`，列出前后版本、理由、待核建议和原快照代号。
+  唯一专题线索只作建议。显式传入 `usage={条目ID: 次数}` 表示同一观察窗口内的计数，零次提示考虑归档，一次提示核查频率。
+  没有观测就不推测。建议不会自动共享、归档或改写原文。
+- `timeout` 按秒限制批次，阶段边界和交付前检查。超时不交付，保留原输入供重试。它不会强制终止阻塞中的系统调用。
+  可给 `audit` 传本地列表以区分未启动、失败、有变更和无变更。综合稿按文件摘要比较，条目范围另列。
+  发生错误时继续保留当前代，不能通过强制指回旧副本撤销后来的复核。
+
+### 只读概览、递送记录与影响预览（v0.4.7，隔离预演）
+
+在私人终端中设置 `GEN` 为最新快照的完整路径。记录和明细只留本机。默认命令不连接宿主、不启用定时任务、不显示私人原文。
+
+```sh
+dreamory shadow-audit "$GEN"
+dreamory shadow-audit "$GEN" --html
+dreamory shadow-audit "$GEN" --queue
+dreamory shadow-audit "$GEN" --entry "$ID"
+dreamory shadow-audit "$GEN" --entry "$ID" --action withdraw
+dreamory shadow-audit "$GEN" --entry "$ID" --action route --target topics/project
+```
+
+- `--html` 将独立只读页面写到标准输出，可保存为本地 HTML。只含统计，不含条目 ID 和会话号。
+  `global` 默认对应 Codex、Antigravity 的共享来源，`supplement` 对应 Hermes 补充入口。
+  `adapters.audit.overview` 可显式传 `origins`。来源容量、积压和夜间状态不按宿主重复累计。
+  采集时间只在操作者提供会话集合 `sessions` 且样本匹配唯一时显示。该时间是线索，不是宿主鉴权。
+- 向 `BoundSession` 和 `replay_batch` 显式传同一私有列表 `audit=events` 即可在内存中复核。
+  `audit.overview(generation, events)` 统计本代演练。候选响应只能证明程序生成了内容，不能证明真实宿主已接收。
+  不记录问题、正文、别名或会话号。被范围拦截的内容只记数量。
+- 如需跨进程复验，用 `adapters.audit.save_records(path, events)` 在独立私有目录新建记录文件。
+  POSIX 要求父目录仅本人可访问，已有文件拒绝覆盖。使用 `--records 文件` 加载。
+  `--topic project`、`--agent codex`、`--since`、`--until` 按专题、宿主和带时区时间筛选。
+  列表按生效时间筛选，候选记录按返回时间筛选。精确的匹配原因、数据大小和过滤结果只供本机核对。
+  原始来源需 `--entry "$ID" --show-source` 并在私人交互终端中查看，缺失、撤回或不可见时不展示。
+- `--action` 支持 `correct`、`withdraw`、`expire`、`restore` 和 `route`。默认只预览。
+  另加 `--apply` 后须在终端核对影响范围，按提示输入确认内容。可限制 `--max-bytes`。
+  确认绑定条目、快照、版本和输入。仅建立新副本，旧页面不可覆盖已更新的版本。
+  误撤回时从最新一代执行 `restore`，恢复为待核后重新核定范围。已发给旧会话的内容不能追溯删除。
+- 交互确认不能辨认同一账号背后的不同操作者。不要把文件、参数、记录、模拟的宿主名称或确认摘要当作独立身份凭证。
+  记录仍是私人材料，不应上传公共仓库。方法账本晋升与本流程无关。
+
 ## 快速开始
+
+安装本次 GitHub 发布的指定版本可运行 `pip install "git+https://github.com/wjl3285857571/dreamory.git@v0.4.7"`。安装不会自动迁移数据或开启受保护读取。下方为通用安装示例。
 
 ```bash
 # 安装（core + 原生 API / MCP / hooks 三档适配层）

@@ -78,7 +78,11 @@ def _entries(home, raw, records):
         event = latest.get(key, {})
         state = "original"
         until, fragment = deadlines.get(name, (None, ""))
-        if not fragment or fragment not in body:
+        if until and fragment and body.startswith("〔详见归档 ") and fragment not in body:
+            from .capacity import expand
+            if fragment not in expand(home, name, body):
+                until = None
+        elif not fragment or fragment not in body:
             until = None
         corrected = False
         if event and event["action"] != "restore":

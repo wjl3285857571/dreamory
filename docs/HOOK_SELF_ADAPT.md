@@ -11,6 +11,23 @@
 
 ---
 
+## 已启用单宿主读取保护时
+
+本节只适用于显式登记的隔离读本。后文通用接法面向旧接口，不能与受保护读入口并行启用。
+传给程序的宿主、目录和事件由本地可信配置固定。严禁从事件、问句或模型生成的参数中决定权限。
+
+```sh
+# 每个事件各注册一次，EVENT 只取 SessionStart 或 UserPromptSubmit。
+dreamory-hooks --home "$SOURCE" --read-store "$STORE" --read-host codex --event "$EVENT" --with-rules
+# 旧 Stop 采集保持原样。旧程序路径必须是绝对路径。
+dreamory-mcp --home "$SOURCE" --read-store "$STORE" --read-host codex --legacy-writer "$OLD_MCP"
+```
+
+`session_id` 和 `thread_id` 至少提供一个非空字符串，同时提供时必须相同。
+候选开场在预算内递送核准待办、近况和核心。回退只读核准核心。提交问题时按 `prompt` 检索。`--with-rules` 可选，允许在有效会话中无命中时只返回记事提醒。
+停读、未知或失效会话不注入记忆。禁止在空结果或失败后调用无保护版本补取。
+更改钩子定义后由操作者按宿主要求复核信任。切换或回退后重启读取进程并新建会话。
+
 ## 一、给用户的快捷指令（直接发给你的 Agent）
 
 安装 `dreamory` 后，直接把下面这段话发给你正在使用的 Agent（替换 `<YOUR_DREAMING_HOME>` 为独立数据目录，如 `~/.my-agent/dreamory`）：

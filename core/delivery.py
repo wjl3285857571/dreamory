@@ -505,10 +505,13 @@ def assemble_delivery(
     delivery_obj: Optional[SynthesisDelivery] = None,
     journal_obj: Optional[Any] = None,
     strength_obj: Optional[Any] = None,
+    reader=None,
 ) -> str:
     """三档递送统一入口（原生 prefetch / MCP / hooks 共用一处组装）：
     顺序固定：索引 / 变化条目 / DREAM / daily 段 / 记事增量。
     """
+    if reader is not None:
+        return reader.deliver(session_id, query)
     base = Path(home)
     d = delivery_obj if delivery_obj is not None else SynthesisDelivery(base)
     parts: list[str] = []

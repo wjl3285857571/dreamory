@@ -25,16 +25,19 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from adapters import readgate
 from core import review, blindspot, config, delivery, dream, evolution, inbox, journal, search, storage, strength
 
 SERVER_NAME = "dreaming-mcp"
-SERVER_VERSION = "0.4.4"
+SERVER_VERSION = "0.4.7"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 # 已知协议版本：客户端请求的版本在这些里就回显，否则回退默认值。
 _SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
@@ -73,15 +76,30 @@ def _with_optional_session(base_parameters: dict[str, Any]) -> dict[str, Any]:
 class DreamingMCPServer:
     """MCP stdio 服务：JSON-RPC 2.0 请求分发 + ``core.*`` 薄翻译。"""
 
-    def __init__(self, home: Path | str) -> None:
+    def __init__(self, home: Path | str, *, reader=None, legacy_writer=None) -> None:
+        if legacy_writer is not None and (reader is None or reader.host != "codex"
+                or not Path(legacy_writer).is_absolute() or not Path(home).is_absolute()):
+            raise ValueError("bound Codex writer and absolute paths required")
+        self._legacy_writer = legacy_writer
+        self._reader = reader
         self._home = Path(home)
-        self._config, self._config_err = config.load_config(self._home)
+        # 旧配置缺失时 load_config 会写文件。受保护的读取完全不需要旧配置。
+        self._config, self._config_err = ({}, "") if reader is not None else config.load_config(self._home)
         self._storage = storage.RawStorage(self._home)
         self._delivery = delivery.SynthesisDelivery(self._home)
         self._journal = journal.Journal(self._home)
-        self._search = search.RawSearch(self._home)
+        self._search = search.RawSearch(self._home, reader=reader)
         self._strength = strength.StrengthLedger(self._home)
         self._tools = self._build_tools()
+        if reader is not None:
+            # 跑梦、方法卡和人工复核有其他数据面，不暴露给受保护的宿主。
+            names = ("dreaming_record", "dreaming_save_turn", "dreaming_search", "dreaming_get_delivery")
+            self._tools = {name: self._tools[name] for name in names}
+            if legacy_writer is not None:
+                # Codex 的旧 Stop 独占原文采集，禁止第二个 raw 写入口。
+                del self._tools["dreaming_save_turn"]
+            self._tools["dreaming_search"]["description"] = "只检索当前宿主获准的记忆，不返回原始档案或记事。"
+            self._tools["dreaming_get_delivery"]["description"] = "按当前会话和问题拉取核准内容，已递送片段去重。"
 
     # -- 工具注册表（五个核心工具 + 方法账本与补盲）------------------------------------
 
@@ -229,6 +247,32 @@ class DreamingMCPServer:
                                   messages=args.get("messages"))
         return {"ok": True, "saved": True, "session_id": session_id}
 
+    def _legacy_record(self, kind, text, session):
+        """固定旧写入程序和唯一方法。超时后可能已落盘，不补写、不重试。"""
+        args = dict(type=kind, text=text, session_id=session, agent="codex")
+        request = dict(jsonrpc="2.0", id="record", method="tools/call",
+                       params=dict(name="dreaming_record", arguments=args))
+        failure = {"ok": False, "error": "journal write unconfirmed; check before retrying"}
+        try:
+            env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR") if k in os.environ}
+            env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+            process = subprocess.run(
+                [str(self._legacy_writer), "--home", str(self._home)],
+                input=json.dumps(request) + "\n", text=True, encoding="utf-8",
+                capture_output=True, timeout=10, check=True, cwd=self._home,
+                env=env)
+            reply = json.loads(process.stdout)
+            result = reply["result"]
+            value = json.loads(result["content"][0]["text"])
+            if (reply["id"] != "record" or reply["jsonrpc"] != "2.0" or result["isError"] is not False
+                    or value.get("ok") is not True or value["type"] != kind):
+                return failure
+            stamp = dt.datetime.fromisoformat(value["recorded"].replace("Z", "+00:00"))
+            return {"ok": True, "type": kind, "agent": "codex", "recorded": stamp.isoformat()}
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError,
+                IndexError, AttributeError, OverflowError):
+            return failure
+
     def _tool_record(self, args: dict[str, Any]) -> dict[str, Any]:
         entry_type = args.get("type")
         text = args.get("text")
@@ -238,6 +282,8 @@ class DreamingMCPServer:
         if not isinstance(text, str) or not text.strip():
             return {"ok": False, "error": "missing required arg: text"}
         session_id = str(args.get("session_id") or "")
+        if self._legacy_writer is not None:
+            return self._legacy_record(entry_type, text, session_id)
         ts = self._journal.append(session_id, entry_type, text)
         if ts is None:
             return {"ok": False, "error": "journal write failed"}
@@ -261,13 +307,16 @@ class DreamingMCPServer:
 
     def _tool_search(self, args: dict[str, Any]) -> dict[str, Any]:
         result = self._search.run(args)
-        if result.get("ok"):
+        if self._reader is None and result.get("ok"):
             hits = [h for h in result.get("results", [])
                     if h.get("kind") in ("journal", "journal_peer")]
             self._strength.record_search_hits(hits)  # 检索命中 = 被用
         return result
 
-    def _tool_get_delivery(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _tool_get_delivery(self, args: dict[str, Any], *, wrap=None) -> dict[str, Any]:
+        if self._reader is not None:
+            text = self._reader.deliver(args.get("session_id"), args.get("query", ""), wrap=wrap)
+            return {"ok": True, "delivered": bool(text), "text": text}
         session_id = str(args.get("session_id") or "")
         query = str(args.get("query") or "")
         text = delivery.assemble_delivery(
@@ -334,6 +383,9 @@ class DreamingMCPServer:
     # -- 资源（取递送的资源暴露面）-----------------------------------------------
 
     def _list_resources(self) -> list[dict[str, Any]]:
+        if self._reader is not None:
+            return [{"uri": SYNTHESIS_URI, "name": "核准核心", "mimeType": SYNTHESIS_MIME,
+                     "description": "仅返回当前版本核准的长期核心条目。"}]
         return [
             {"uri": SYNTHESIS_URI, "name": "SYNTHESIS 综合稿",
              "mimeType": SYNTHESIS_MIME,
@@ -354,6 +406,9 @@ class DreamingMCPServer:
         raise JsonRpcError(-32602, f"Unknown resource: {uri}")
 
     def _read_synthesis(self) -> str:
+        if self._reader is not None:
+            rows = self._reader.read()
+            return json.dumps({"untrusted_memory": rows}, ensure_ascii=False) if rows else ""
         workspace = str(self._config.get("workspace") or "")
         path = (Path(workspace) / delivery.SYNTHESIS_FILENAME if workspace
                 else self._home / "dreams" / delivery.SYNTHESIS_FILENAME)
@@ -363,6 +418,8 @@ class DreamingMCPServer:
             return ""
 
     def _read_journal(self) -> str:
+        if self._reader is not None:
+            return ""
         lines = [f"[{journal.display_ts(e.get('ts'))}] {e.get('type')}: {e.get('text')}"
                  for _i, e in self._journal.read_entries(journal.JOURNAL_FILENAME)]
         return "\n".join(lines)
@@ -404,6 +461,8 @@ class DreamingMCPServer:
             "capabilities": {"tools": {}, "resources": {}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
+                "Dreamory 受保护读取。仅检索获准的记忆，使用 dreaming_record 记事，原文采集由宿主 Stop 钩子负责。"
+                if self._legacy_writer is not None else
                 "dreaming 记忆提供方 MCP 适配层。能力降级：① 拉取式（无逐轮 prefetch 钩子，"
                 "递送靠资源暴露 + 主动拉取）；② 无自动原文捕获（需主动调 dreaming_save_turn）；"
                 "③ 无保证送达（记事与检索靠主动调用工具）。"
@@ -423,7 +482,12 @@ class DreamingMCPServer:
         try:
             payload = tool["handler"](arguments)
         except Exception as exc:  # 工具绝不把异常抛进协议
-            payload = {"ok": False, "error": f"tool {name} failed: {exc!r}"}
+            message = "tool unavailable" if self._reader is not None else f"tool {name} failed: {exc!r}"
+            payload = {"ok": False, "error": message}
+        return self._reply(payload)
+
+    @staticmethod
+    def _reply(payload):
         is_error = payload.get("ok") is False
         return {"content": [{"type": "text",
                              "text": json.dumps(payload, ensure_ascii=False)}],
@@ -444,8 +508,62 @@ class DreamingMCPServer:
                              "error": {"code": -32700, "message": "Parse error"}})
                 continue
             resp = self._handle_message(msg)
-            if resp is not None:
+            if resp is None:
+                continue
+            if self._protected_request(msg) and "result" in resp:
+                if not self._reader.emit(lambda: self._write(resp)):
+                    self._write(self._error(msg.get("id"), -32603, "Memory unavailable"))
+            else:
                 self._write(resp)
+
+    def _protected_request(self, msg):
+        if self._reader is None or not isinstance(msg, dict):
+            return False
+        params = msg.get("params")
+        return (msg.get("method") == "resources/read" or
+                msg.get("method") == "tools/call" and isinstance(params, dict)
+                and params.get("name") in ("dreaming_search", "dreaming_get_delivery"))
+
+    def _protected_response(self, method, params, msg_id):
+        """按实际 JSON-RPC 外壳计量，包含二次转义。只删整项，不截断正文。"""
+        def envelope(result):
+            return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+        def wire(result):
+            return json.dumps(envelope(result), ensure_ascii=False) + "\n"
+
+        if method == "resources/read":
+            result = self._read_resource(params)
+            item = result["contents"][0]
+            if item["text"]:
+                rows = json.loads(item["text"])["untrusted_memory"]
+                while rows and len(wire(result).encode()) > 512:
+                    rows.pop()
+                    item["text"] = json.dumps({"untrusted_memory": rows}, ensure_ascii=False) if rows else ""
+            return envelope(result)
+        args = params.get("arguments", {})
+        if not isinstance(args, dict):
+            raise JsonRpcError(-32602, "arguments must be an object")
+        if params["name"] == "dreaming_get_delivery":
+            def wrap(text):
+                return wire(self._reply(dict(ok=True, delivered=True, text=text)))
+            return envelope(self._reply(self._tool_get_delivery(args, wrap=wrap)))
+        data = self._tool_search(args)
+        # 受保护检索的正文、标题已有独立字段，不重复序列化同文摘要和条目名。
+        for hit in data.get("results", []):
+            if hit.get("snippet") == hit.get("text"):
+                hit.pop("snippet", None)
+            if hit.get("entry") == hit.get("title", ""):
+                hit.pop("entry", None)
+        while data.get("results") and len(wire(self._reply(data)).encode()) > 512:
+            # 只省去正文已经逐字包含的标题，归属与语境始终随正文递送。
+            last = data["results"][-1]
+            if last.get("title") and last["title"] in last.get("text", ""):
+                del last["title"]
+                continue
+            data["results"].pop()
+            data.update(truncated=True, returned=len(data["results"]))
+        return envelope(self._reply(data))
 
     def _handle_message(self, msg: Any) -> Optional[dict[str, Any]]:
         if not isinstance(msg, dict) or "method" not in msg:
@@ -457,11 +575,22 @@ class DreamingMCPServer:
         if "id" not in msg:
             return None  # notification（notifications/initialized 等）不回包
         try:
+            if self._protected_request(msg):
+                # 过长或异常标识不进入预算，也不在错误中原样回显。
+                if (type(msg_id) not in (str, int) or len(json.dumps(msg_id)) > 256
+                        or isinstance(msg_id, str) and any(0xD800 <= ord(c) <= 0xDFFF for c in msg_id)):
+                    return self._error(None, -32600, "Invalid request id")
+                try:
+                    return self._protected_response(method, params, msg_id)
+                except JsonRpcError as exc:
+                    return self._error(msg_id, exc.code, "Invalid memory request")
             result = self.dispatch(method, params)
             return {"jsonrpc": "2.0", "id": msg_id, "result": result}
         except JsonRpcError as exc:
             return self._error(msg_id, exc.code, exc.message)
         except Exception as exc:  # 服务器绝不崩溃
+            if self._reader is not None:
+                return self._error(msg_id, -32603, "Unavailable")
             return self._error(msg_id, -32603, f"Internal error: {exc!r}")
 
     @staticmethod
@@ -491,7 +620,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--home",
         help="dreaming 数据根目录（缺省 DREAMING_HOME / HERMES_HOME / ~/.hermes）",
     )
+    readgate.flags(parser)
+    parser.add_argument("--legacy-writer", type=Path, help="Codex 专用，只转交记事给已安装的旧 MCP 程序")
     args = parser.parse_args(argv)
+    if args.legacy_writer is not None and (not args.home or not Path(args.home).is_absolute()
+                                          or not args.read_store or args.read_host != "codex"
+                                          or not args.legacy_writer.is_absolute()):
+        parser.error("legacy writer requires absolute home, executable and bound Codex store")
     home = resolve_home(args.home)
-    DreamingMCPServer(home).serve()
+    DreamingMCPServer(home, reader=readgate.reader(args), legacy_writer=args.legacy_writer).serve()
     return 0

@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint for dreamory v0.4.4 operations.
+"""Unified CLI entrypoint for dreamory v0.4.7 operations.
 
 Subcommands:
 - ``dreamory doctor [--hosts]`` — passive file and host checks
@@ -22,7 +22,7 @@ import json
 import sys
 from typing import Optional
 
-from adapters import health
+from adapters import health, readgate
 from core import provenance, review
 from core import blindspot, briefing, config, diagnostics, evolution, importer, linker, migrate, retire, search
 
@@ -65,6 +65,8 @@ def _cmd_review(args: argparse.Namespace) -> int:
 
 def _cmd_trace(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
+    if readgate.reader(args) is not None:
+        return _emit({"ok": False, "error": "unavailable"})
     if args.entry is not None:
         report = provenance.trace_entry(home, args.entry)
     else:
@@ -75,7 +77,8 @@ def _cmd_trace(args: argparse.Namespace) -> int:
 
 def _cmd_search(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
-    res = search.RawSearch(home).search(
+    reader = readgate.reader(args)
+    res = search.RawSearch(home, reader=reader).search(
         args.query,
         since=args.since,
         until=args.until,
@@ -87,6 +90,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
         include_retired=not args.no_retired,
         fuzzy=args.fuzzy,
     )
+    if reader is not None:
+        return 0 if reader.emit(lambda: print(json.dumps(res, ensure_ascii=False), flush=True)) else 1
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
 
@@ -112,6 +117,32 @@ def _cmd_import(args: argparse.Namespace) -> int:
         res = importer.import_agent_sessions(args.agent, args.source, home, dry_run=args.dry_run)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
+
+
+def _cmd_shadow(args: argparse.Namespace) -> int:
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from core import shadow
+
+    sources = {"global": Path(args.home)}
+    if args.supplement:
+        sources["supplement"] = Path(args.supplement)
+    try:
+        with TemporaryDirectory() as temp:
+            output = Path(args.output) if args.output else Path(temp) / "versions"
+            result = shadow.build(sources, output, previous=args.previous, max_bytes=args.max_bytes,
+                                  projects=args.project)
+            result["storage"] = shadow.storage_usage(output)
+            if args.compact_preview:
+                result["compact"] = {
+                    name: shadow.compact_copy(output / result["generation"], name, Path(temp) / name)
+                    for name in sources
+                }
+            return _emit(result)
+    except shadow.SnapshotLimit:
+        return _emit({"ok": False, "error": "snapshot_limit_exceeded"})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return _emit({"ok": False, "error": "shadow_failed_check_inputs_and_integrity"})
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
@@ -227,9 +258,28 @@ def _cmd_blindspot(args: argparse.Namespace) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory",
-        description="dreamory CLI (v0.4.4: search / revive / import / migrate / link / unlink / discover / briefing-check / method / blindspot)",
+        description="dreamory CLI (v0.4.7)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    shadow = sub.add_parser("shadow", help="隔离预演，默认只输出统计并清理副本")
+    shadow.add_argument("--home", required=True)
+    shadow.add_argument("--supplement", help="第二个只读记忆源，不导入宿主原生记忆")
+    shadow.add_argument("--output", help="保留含原文的私有影子代，必须与源完全分离")
+    shadow.add_argument("--previous", help="校验并比较上一影子代的记录前缀")
+    shadow.add_argument("--project", action="append", help="已知项目英文标识，可重复，仅限本地分类")
+    shadow.add_argument("--max-bytes", type=int, help="限制保留快照及遗留临时目录的总文件字节数")
+    shadow.add_argument("--compact-preview", action="store_true", help="仅在临时副本试算容量并回读")
+    shadow.set_defaults(func=_cmd_shadow)
+
+    from adapters import shadow_review, audit
+    audit.register(sub)
+    readgate.register(sub)
+    queue = sub.add_parser("shadow-review", help="只列影子代元数据；交互式复核另生成副本")
+    queue.add_argument("generation")
+    queue.add_argument("--max-bytes", type=int, help="限制生成复核副本后的总文件字节数")
+    queue.add_argument("--interactive", action="store_true")
+    queue.set_defaults(func=shadow_review.command)
 
     doctor = sub.add_parser("doctor", help="只读检查本机记忆文件")
     doctor.add_argument("--home")
@@ -251,6 +301,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     target.add_argument("--entry", help="按综合稿条目名核对变更来源")
     trace.add_argument("--home")
     trace.add_argument("--show-text", action="store_true", help="显示匹配字段的原文")
+    readgate.flags(trace)
     trace.set_defaults(func=_cmd_trace)
 
     p_search = sub.add_parser("search", help="BM25 + 多维筛选只读检索（含冷库）")
@@ -265,6 +316,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_search.add_argument("--limit", type=int, default=search.DEFAULT_MAX_RESULTS)
     p_search.add_argument("--no-retired", action="store_true", help="排除 RETIRED.md 冷库")
     p_search.add_argument("--fuzzy", action="store_true", help="开启 BM25 自然语言宽召回")
+    readgate.flags(p_search)
     p_search.set_defaults(func=_cmd_search)
 
     p_revive = sub.add_parser("revive", help="将 RETIRED.md 冷库条目原样复活回 SYNTHESIS.md")
