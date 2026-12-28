@@ -54,3 +54,6 @@ only-include = [
   "docs/HOOK_SELF_ADAPT.md",
   "docs/COLLECTOR_API.md",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
