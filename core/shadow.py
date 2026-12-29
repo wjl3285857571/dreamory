@@ -636,8 +636,15 @@ def _passages(text):
 
 def _only_prefix(subject, title, part, overlap):
     """仅名称相同、后面另问具体事项时，宁缺毋滥。保留短口语和有依据的属性。"""
-    prefix = os.path.commonprefix((subject, title.casefold()))
-    if (len(prefix) < 2 or prefix == title.casefold() or not prefix[-1:].isalpha()
+    # 比较词面前缀，斜杠等标点也只是文本。Python 3.15 已弃用路径模块的 commonprefix。
+    folded = title.casefold()
+    length = 0
+    for left, right in zip(subject, folded):
+        if left != right:
+            break
+        length += 1
+    prefix = subject[:length]
+    if (len(prefix) < 2 or prefix == folded or not prefix[-1:].isalpha()
             or overlap - set(_terms(prefix))):
         return False
     tail = subject[len(prefix):]
