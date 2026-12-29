@@ -291,8 +291,12 @@ def _candidates(db, host, words, source, agent, since, until, project, history, 
             args.append(value)
     if until:
         clauses.append("m.day<>''")
+    tables = "memory m JOIN access a ON a.id=m.id"
     if words:
-        clauses.append("m.rowid IN (SELECT rowid FROM terms WHERE terms MATCH ?)")
+        # 让 FTS 命中的行号驱动逐条查表。否则 SQLite 可能为每份授权重扫全部命中。
+        tables = ("terms CROSS JOIN memory m ON m.rowid=terms.rowid "
+                  "CROSS JOIN access a ON a.id=m.id")
+        clauses.append("terms MATCH ?")
         args.append(" OR ".join('"' + w.replace('"', '""') + '"' for w in sorted(words)))
     if opening:
         clauses.append("m.context='' AND NOT m.private AND m.state NOT IN ('done','cancelled') "
@@ -300,7 +304,7 @@ def _candidates(db, host, words, source, agent, since, until, project, history, 
     if not words and not opening and not open_only and not (
             since or until or source in ("daily", "recent", "practices")):
         return ()
-    sql = """SELECT m.*,a.basis FROM memory m JOIN access a ON a.id=m.id WHERE """ + " AND ".join(clauses)
+    sql = "SELECT m.*,a.basis FROM " + tables + " WHERE " + " AND ".join(clauses)
     candidates = db.execute(sql + " ORDER BY m.moment DESC,m.agent,m.stream,m.position DESC,m.identity", args)
     if history:
         return candidates

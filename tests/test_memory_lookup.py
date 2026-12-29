@@ -208,3 +208,57 @@ def test_equal_relevance_uses_evidence_order_not_random_filenames(tmp_path, monk
             lib.rebuild()
         hits = lib.reader("writer").read(words, source="raw", history=True)
         assert [r["ts"] for r in hits] == ["2026-07-07", "2026-07-06"]
+
+
+def test_common_word_candidates_do_not_multiply_permissions_by_fts_hits(tmp_path):
+    from core import catalog as index
+
+    lib = Library.create(tmp_path, ["alpha", "bravo"])
+    n = 320
+    for host in ("alpha", "bravo"):
+        lib.ingest(host, [dict(note(f"样本卡 sample{i:06d}", str(i)), kind="raw",
+                               speaker="user", agent=host) for i in range(n)])
+    # Count SQLite instructions, not wall time. There are 640 term hits but only 320 grants.
+    ticks = 0
+
+    def count():
+        nonlocal ticks
+        ticks += 1
+
+    with lib.view() as (_, db):
+        db.set_progress_handler(count, 1000)
+        try:
+            rows = list(index._candidates(db, "alpha", {"样本", "本卡"}, "raw", None,
+                                          None, None, None, True, False, "2026-04-09"))
+        finally:
+            db.set_progress_handler(None, 0)
+    assert len(rows) == n and all(row["owner"] == "alpha" for row in rows)
+    assert ticks < n
+
+
+def test_equal_coverage_does_not_compare_every_pair_of_records():
+    from core import shadow
+
+    checks = 0
+
+    class Key(int):
+        def __ne__(self, other):
+            nonlocal checks
+            checks += 1
+            return super().__ne__(other)
+
+    n = 200
+    notes = [(Key(i), "", "松枝 纸张") for i in range(n)]
+    hits = list(shadow._rank("松枝 纸张 裁切", notes))
+    assert [key for key, _, _ in hits] == list(range(n))
+    assert checks < n * 4
+
+
+def test_coverage_suppresses_a_weaker_passage_only_across_records():
+    from core import shadow
+
+    full, partial = "松枝 纸张 裁切", "松枝 纸张"
+    note = (1, "", full + "\n" + partial)
+    assert [hit[2] for hit in shadow._rank(full, [note])] == [full, partial]
+    hits = list(shadow._rank(full, [note, (2, "", full)]))
+    assert hits == [(1, "", full), (2, "", full)]

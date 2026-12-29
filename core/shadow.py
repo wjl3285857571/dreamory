@@ -729,11 +729,15 @@ def _rank(query, material):
                      key=lambda hit: (-(hit[0] + hit[1][0]), hit[1][1], hit[1][2]))
     # 同一主题下，只命中上位条目部分词的相邻条目不再跟送。
     # 并列证据、同条不同段和包含另一问题关键词的条目仍保留。
-    covered = []
+    # 同一组命中词只需记住它属于哪一条，或已有多条，避免常见词逐条两两比较。
+    covered = {}
+    multiple = object()
     for _, (_, _, key, title, part, overlap) in ordered:
-        if any(other != key and overlap < stronger for other, stronger in covered):
+        if any(overlap < stronger and other != key for stronger, other in covered.items()):
             continue
-        covered.append((key, overlap))
+        signature = frozenset(overlap)
+        if covered.setdefault(signature, key) != key:
+            covered[signature] = multiple
         yield key, title, part
 
 
