@@ -178,3 +178,16 @@ def test_short_quote_question_keeps_the_speaker_but_not_the_possessive(tmp_path,
         ("user", "铜纸已经留样。"), ("assistant", "彩墨也留样了。"))])
     hit, = lib.reader("writer").read(prefix + "留样原话", fuzzy=True)
     assert hit["speaker"] == ("user" if prefix.startswith("我") else "assistant")
+
+
+@pytest.mark.parametrize("literal", ["现在走", "之前呢", "目前好", "过去了"])
+def test_spoken_prefix_belongs_to_a_short_verbatim_statement(tmp_path, literal):
+    lib = Library.create(tmp_path / "local", ["writer"])
+    stamp = "2026-03-01T11:00:00+08:00"
+    lib.ingest("writer", [dict(note(text, role, stamp), speaker=role, kind="raw") for role, text in (
+        ("user", literal), ("assistant", "你说" + literal))])
+    reader = lib.reader("writer")
+    options = dict(source="raw", history=True, since=stamp, until=stamp)
+    hit, = reader.read("我说的" + literal + "原话", **options)
+    assert hit["text"] == literal and hit["speaker"] == "user"
+    assert {r["speaker"] for r in reader.read(literal, **options)} == {"user", "assistant"}

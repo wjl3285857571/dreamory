@@ -43,6 +43,7 @@ _SPOKEN = re.compile(
     r"今天|之前|以前|过去|原话|当时|最新的?)+")
 _HISTORY = re.compile(r"当时|过去|原定|以前|旧版|历史|之前|曾经|\bhistory\b", re.I)
 _QUOTE = re.compile(r"原话|原文|怎么说|谁说|逐字|原句|\bverbatim\b", re.I)
+_QUOTE_TAIL = re.compile(r"(?:的?(?:原文|原话|原句|怎么说的?))+(?:是什么|是啥)?[？?。！!]*$")
 _OPEN = re.compile(r"(?:我们|我|还|有|什么|哪些|啥|的|列出|看看){0,10}"
                    r"(?:事(?:情|项)?|任务)?(?:待办|待处理|未结|没(?:有)?做完|没(?:有)?完成|未完成|没办完|没解决|尚未解决)"
                    r"(?:的|任务|事(?:项|情)?|清单|有哪些|还有哪些|有什么|呢|吗|[？?。 ])*")
@@ -374,7 +375,10 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     elif raw:
         if speaker:
             focus = re.sub(r"^(?:说过?|提到过?|提过|讲过?)的?", "", focus)
-        focus = re.sub(r"(?:的?(?:原文|原话|原句|怎么说的?))+$", "", focus).strip() or focus
+        focus = _QUOTE_TAIL.sub("", focus).strip() or focus
+    # 短原话的开头也可能是“现在”“过去”。只剩单字时保留原词，避免丢掉检索所需的双字词。
+    if len(focus) == 1 and (raw or source in ("raw", "turns")):
+        focus = _QUOTE_TAIL.sub("", query.strip()).strip() or focus
     name = re.match(r"^([a-zA-Z0-9_-]{2,64}|[一-鿿]{2,12})\s*项目", focus)
     variants = list(_variants(focus)) if fuzzy else [focus]
     words = {t for q in variants for t in shadow._terms(q)}
