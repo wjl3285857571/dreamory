@@ -324,3 +324,35 @@ def test_joint_invalidated_descendants_have_no_surviving_grants(tmp_path, action
     verify()
     lib.rebuild()
     verify()
+
+
+@pytest.mark.parametrize("veto", [
+    "别分享", "不要同步给其他助手", "请勿转发", "这句话不准共享", "仅我可见", "只给你看",
+    "只在这里说", "不要对外说", "不要分享给任何人", "留在本地", " do not share",
+])
+def test_explicit_veto_prevents_distribution_opening_and_optional_review(tmp_path, veto):
+    from adapters import recheck
+    lib = library(tmp_path)
+    lib.configure("codex", capture="mcp", share_to=["claude"])
+    text = "流云项目铭牌决定用青铜" + veto
+    assert inbox.record(lib, "codex", "decision", text)["ok"]
+    assert not lib.reader("claude").read("流云", history=True)
+    assert not lib.reader("codex").deliver("new-session")
+    assert lib.reader("codex").read("流云", source="daily", history=True)
+    uid, = lib.ingest("codex", [dict(note(text, "earlier"), ts="")])["ids"]
+    with pytest.raises(ValueError):
+        lib.change(uid, "share", hosts=["claude"])
+    assert recheck.run(lib, "codex")["eligible"] == 0
+    lib.rebuild()
+    assert not lib.reader("claude").read("青铜", history=True)
+
+
+@pytest.mark.parametrize("content", [
+    "还没决定好", "不一定改用木材", "决定用青铜另外我要去复诊", "决定用青铜/联系我姐姐",
+    "决定用粉色：我妈今天看诊", "决定采用白色顺带记下就诊时间", "决定用青铜不分享给别人",
+])
+def test_only_single_confirmed_decision_can_enter_opt_in_channel(tmp_path, content):
+    lib = library(tmp_path)
+    lib.configure("codex", capture="native", share_to=["claude"])
+    assert inbox.turn(lib, "codex", "native", "new", "流云项目铭牌" + content, "已收到")["ok"]
+    assert not lib.reader("claude").read("流云", history=True)

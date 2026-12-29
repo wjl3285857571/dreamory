@@ -169,3 +169,12 @@ def test_joint_quoted_speakers_and_pending_questions(tmp_path, query, expected):
                          for key, (speaker, text) in samples.items()])
     hits = lib.reader("first").read(query, fuzzy=True)
     assert {(i["speaker"], i["text"]) for i in hits} == {samples[key] for key in expected}
+
+
+@pytest.mark.parametrize("prefix", ["助手说的", "你说过的", "我说的", "我说过的"])
+def test_short_quote_question_keeps_the_speaker_but_not_the_possessive(tmp_path, prefix):
+    lib = Library.create(tmp_path / "local", ["writer"])
+    lib.ingest("writer", [dict(note(text, role), speaker=role, kind="raw") for role, text in (
+        ("user", "铜纸已经留样。"), ("assistant", "彩墨也留样了。"))])
+    hit, = lib.reader("writer").read(prefix + "留样原话", fuzzy=True)
+    assert hit["speaker"] == ("user" if prefix.startswith("我") else "assistant")

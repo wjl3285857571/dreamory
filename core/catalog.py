@@ -31,6 +31,12 @@ KINDS = ("raw", "daily", "decision", "fact", "fix", "summary", "practice")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _COMPLETION = re.compile(r"已完成|通过测试|测试通过|待测试|修复|待验收|待发布")
 _PROJECT = re.compile(r"(?:[\w-]{2,32}\s*项目|项目[：:「《]|开发|部署|版本|代码|验收|测试|发布|接口)", re.I)
+# 明确限制传播的原话优先于已开通的项目流，也不得进入晨报或可选复核。
+_LOCAL_ONLY = re.compile(
+    r"(?:不|别|勿|禁止|拒绝|不可|严禁).{0,12}(?:分享|共享|同步|转发|转述|告诉|公开|外传|对外|广播|发给|传给)"
+    r"|(?:仅|只)(?:限|让|给|允许)?(?:我|你|本人|自己|本助手|当前助手)(?:可见|知道|可知|看|读)"
+    r"|(?:仅|只)在(?:这[里儿]|本地|本会话)|(?:保留|留|存)在本地|私密|隐私|保密|机密"
+    r"|(?:do\s+not|don['’]t|never)\s+(?:share|forward|disclose|sync)\b|\bkeep\s+(?:this\s+)?private\b", re.I)
 _SPOKEN = re.compile(
     r"^(?:请问|请|(?:能不能|能|可以|麻烦)?帮(?:我|忙)|这次|需要|我想(?:知道)?|查询|查查|查一下|"
     r"(?:回忆|回顾|复核)一下|复核|关于|想知道|告诉我|我当时|我说过|我们|现在|目前|最近|昨天|"
@@ -106,9 +112,10 @@ def attributes(record):
     topic = _key([project.casefold(), subject.casefold()]) if subject and project else ""
     if subject:
         subject = _key([record["owner"], project.casefold(), subject.casefold()])
+    body = label + "\n" + text
     return dict(subject=subject, state=state, context=context, project=project.casefold(),
                 choice=choice, topic=topic,
-                private=bool(record.get("private") or organize.restricted(label + "\n" + text)))
+                private=bool(record.get("private") or organize.restricted(body) or _LOCAL_ONLY.search(body)))
 
 
 def shareable(record):
@@ -118,10 +125,10 @@ def shareable(record):
         return False
     text = record["text"]
     if not text.isprintable() or len(text) > 160 or re.search(
-            r"私人|私密|隐私|保密|机密|秘密|内部|家庭|家里|家人|父母|女儿|儿子|孩子|同事|我的|姓名|乳名|"
+            r"私人|秘密|内部|家庭|家里|家人|父母|爸|妈|兄弟|姐姐|妹妹|女儿|儿子|孩子|同事|我的|姓名|乳名|"
             r"医疗|病历|病情|身份证|银行卡|卡号|工资|收入|住址|地址|电话|手机|微信|口令|密码|邮箱|"
-            r"密钥|钥匙|令牌|凭证|不共享|禁止转发|告诉别|别告诉|不要告诉|外传|不公开|保留本地|"
-            r"\b(?:secret|token|private|credential|password|key)\b|[?？;；，,]|[。！!].|@|://|\d{8,}", text, re.I):
+            r"密钥|钥匙|令牌|凭证|告诉别|外传|保留本地|复诊|看诊|就诊|另外|顺带|顺便|还没|没决定|不一定|暂不|"
+            r"secret|token|private|credential|password|api[-_ ]?key|\bkey\b|[?？;；，,：:/\\]|[。！!].|@|\d{8,}", text, re.I):
         return False
     attrs = attributes(record)
     return (not attrs["private"] and not attrs["context"] and not attrs["state"]
@@ -339,10 +346,10 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
             return []
         if re.match(r"^(?:我关于|我在|我的|我说|我当时|我之前)", query):
             speaker = "user"
-            query = re.sub(r"^我(?:关于|在|的|说过?)?", "", query)
+            query = re.sub(r"^我(?:关于|在|的|说过?的?)?", "", query)
         elif re.match(r"^(?:助手|你)(?:说|的|当时|之前|关于)", query):
             speaker = "assistant"
-            query = re.sub(r"^(?:助手|你)(?:说过?|的|关于)?", "", query)
+            query = re.sub(r"^(?:助手|你)(?:说过?的?|的|关于)?", "", query)
         if source in (None, "all"):
             source = "raw"
     if not since and not until and not opening:
