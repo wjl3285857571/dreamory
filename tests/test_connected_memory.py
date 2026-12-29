@@ -213,3 +213,16 @@ def test_native_first_prompt_can_receive_due_morning_without_empty_prefetch(tmp_
     monkeypatch.setattr(briefing, "_now_dt", lambda *a: clock(4))
     assert "昨日进展" in native.prefetch("早上好")
     assert "昨日进展" not in native.prefetch("早上好")
+
+
+def test_native_host_can_register_protected_tools_before_session_initialization(tmp_path, monkeypatch):
+    # Hermes builds its dispatch registry from schemas before calling initialize().
+    lib = setup(tmp_path)
+    monkeypatch.setenv("DREAMORY_HOME", str(lib.home))
+    plugin = DreamingMemoryProvider()
+    assert plugin.is_available()
+    registered = plugin.get_tool_schemas()
+    assert {s["name"] for s in registered} == {"dreaming_search", "dreaming_record", "dreaming_review"}
+    assert not (lib.home / "dream_settings.json").exists()
+    plugin.initialize("first")
+    assert plugin.get_tool_schemas() == registered

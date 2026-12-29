@@ -122,7 +122,10 @@ class DreamingMemoryProvider(MemoryProvider):
         self._strength = strength.StrengthLedger(self._home or config.hermes_home())
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        if self._reader is not None:
+        # MemoryManager 注册工具早于 initialize。只从启动环境识别已明确绑定的原生库。
+        home = os.environ.get("DREAMORY_HOME")
+        if self._reader is not None or (not self._session_id and home and config.managed(home)
+                                        and self.is_available()):
             from adapters.readgate import tool_schemas
             return tool_schemas(session=False)
         return [journal.TOOL_SCHEMA, search.TOOL_SCHEMA]
