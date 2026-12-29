@@ -252,7 +252,6 @@ class Archive:
                                [(uid, h) for h in change["hosts"]])
             elif action == "withdraw":
                 db.execute("UPDATE memory SET withdrawn=1 WHERE id=?", (uid,))
-                db.execute("DELETE FROM access WHERE id=?", (uid,))
             else:
                 raise ValueError("unknown action")
             if action in ("correct", "withdraw"):
@@ -261,6 +260,7 @@ class Archive:
                     SELECT child FROM related WHERE parent=?
                     UNION SELECT child FROM related JOIN children ON parent=children.id)
                     UPDATE memory SET withdrawn=1 WHERE id IN children""", (uid,))
+                db.execute("DELETE FROM access WHERE id IN (SELECT id FROM memory WHERE withdrawn)")
                 days.update(r[0] for r in db.execute("SELECT day FROM memory WHERE withdrawn"))
         for uid, (digest, value) in delta.get("curate", {}).items():
             saved = db.execute("UPDATE memory SET curated=? WHERE id=? AND digest=? AND NOT withdrawn",

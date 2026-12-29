@@ -303,3 +303,24 @@ def test_disabling_channel_after_restore_also_clears_restored_grants(tmp_path):
     new.configure("codex", capture="mcp", share_to=[])
     assert not new.reader("claude").read("银滩")
     assert lib.reader("claude").read("银滩")
+
+
+@pytest.mark.parametrize("action", ["correct", "withdraw"])
+def test_joint_invalidated_descendants_have_no_surviving_grants(tmp_path, action):
+    lib = library(tmp_path)
+    parent, = lib.ingest("codex", [note("白蜡样本", "p")])["ids"]
+    child, = lib.ingest("codex", [note("成品归档", "q", depends=[parent])])["ids"]
+    other, = lib.ingest("codex", [note("说明手册", "r", depends=[child])])["ids"]
+    for uid in (parent, child, other):
+        lib.change(uid, "share", hosts=["claude"])
+    assert lib.reader("claude").read("说明手册")
+    lib.change(parent, action, text="重新校准" if action == "correct" else None)
+    def verify():
+        with lib.view() as (_, db):
+            assert not list(db.execute("SELECT 1 FROM access a JOIN memory m ON a.id=m.id WHERE m.withdrawn"))
+        for host in ("codex", "claude"):
+            assert not lib.reader(host).read("成品归档", history=True)
+            assert not lib.reader(host).read("说明手册", history=True)
+    verify()
+    lib.rebuild()
+    verify()
