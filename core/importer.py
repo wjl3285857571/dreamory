@@ -14,10 +14,14 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
 from .inbox import safe_agent_name
+from .memory import Archive
+from .locking import file_lock
 from .search import strip_tool_noise
 from .storage import FORMAT_VERSION, safe_stem
 
@@ -53,120 +57,89 @@ def _extract_text_from_content(content: Any) -> str:
     return ""
 
 
-def _parse_jsonl_turns(path: Path, agent: str) -> list[dict[str, Any]]:
-    """Parse a Codex or Claude Code JSONL transcript into normalized user/assistant turns."""
-    turns: list[dict[str, Any]] = []
-    pending_user = ""
-    pending_ts = ""
-    session_id = path.stem
-    cwd = ""
+def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict[str, Any]]:
+    """保留旧的问答对接口，逐条发言的来源、行号、原时区单独保存。"""
+    turns, pending = [], []
+    sid, cwd = path.stem, ""
 
-    try:
-        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return turns
+    def flush():
+        if pending:
+            turns.append(dict(session_id=sid, path=cwd, messages=list(pending),
+                              ts=pending[-1]["ts"],
+                              user="\n\n".join(m["text"] for m in pending if m["role"] == "user"),
+                              assistant="\n\n".join(m["text"] for m in pending if m["role"] == "assistant")))
+            pending.clear()
 
-    for raw_line in raw_lines:
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        try:
-            obj = json.loads(raw_line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
+    def gap(reason):
+        if diagnostics is not None:
+            diagnostics[reason] = diagnostics.get(reason, 0) + 1
 
-        # Capture metadata if present
-        if obj.get("sessionId"):
-            session_id = str(obj["sessionId"])
-        elif obj.get("session_id"):
-            session_id = str(obj["session_id"])
-        if obj.get("cwd"):
-            cwd = str(obj["cwd"])
-        elif isinstance(obj.get("payload"), dict) and obj["payload"].get("cwd"):
-            cwd = str(obj["payload"]["cwd"])
-
-        # Case 1: Already paired turn object
-        if obj.get("type") == "turn" and ("user" in obj or "assistant" in obj):
-            u = _extract_text_from_content(obj.get("user"))
-            a = _extract_text_from_content(obj.get("assistant"))
-            if u or a:
-                turns.append({
-                    "session_id": session_id,
-                    "ts": str(obj.get("ts") or obj.get("timestamp") or _now_iso()),
-                    "user": u,
-                    "assistant": a,
-                    "path": cwd or str(obj.get("path") or ""),
-                })
-            continue
-
-        # Case 2: Role-based message (Codex response_item / message OR Claude Code user/assistant)
-        role = ""
-        content: Any = None
-        message = obj
-        ts = str(obj.get("timestamp") or obj.get("ts") or "")
-
-        if obj.get("type") == "response_item" and isinstance(obj.get("payload"), dict):
-            payload = obj["payload"]
-            if payload.get("type") == "message":
-                message = payload
-                role = str(payload.get("role") or "").lower()
-                content = payload.get("content")
-        elif isinstance(obj.get("message"), dict):
-            message = obj["message"]
-            role = str(message.get("role") or obj.get("type") or "").lower()
-            content = message.get("content")
-        elif obj.get("role") in ("user", "assistant"):
-            role = str(obj.get("role")).lower()
-            content = obj.get("content")
-
-        if role not in ("user", "assistant"):
-            continue
-        if agent == "codex" and role == "assistant":
-            if message.get("phase", obj.get("phase")) not in (None, "final_answer"):
+    with path.open("rb") as stream:
+        for line, raw in enumerate(stream, 1):
+            if not raw.strip():
                 continue
-        text = _extract_text_from_content(content)
-        if not text:
-            continue
-
-        if role == "user":
-            if agent == "codex":
-                if text.startswith("# AGENTS.md instructions") and "<INSTRUCTIONS>" in text:
-                    continue
-                if pending_user:
-                    pending_user += "\n\n" + text
-                    continue
-            if pending_user:
-                turns.append({
-                    "session_id": session_id,
-                    "ts": pending_ts or ts or _now_iso(),
-                    "user": pending_user,
-                    "assistant": "",
-                    "path": cwd,
-                })
-            pending_user = text
-            pending_ts = ts
-        elif role == "assistant":
-            turns.append({
-                "session_id": session_id,
-                "ts": ts or pending_ts or _now_iso(),
-                "user": pending_user,
-                "assistant": text,
-                "path": cwd,
-            })
-            pending_user = ""
-            pending_ts = ""
-
-    if pending_user:
-        turns.append({
-            "session_id": session_id,
-            "ts": pending_ts or _now_iso(),
-            "user": pending_user,
-            "assistant": "",
-            "path": cwd,
-        })
+            try:
+                obj = json.loads(raw)
+            except (ValueError, UnicodeError):
+                gap("malformed")
+                continue
+            if not isinstance(obj, dict):
+                gap("unsupported")
+                continue
+            payload = obj.get("payload")
+            message = obj.get("message")
+            if not isinstance(message, dict):
+                message = payload if isinstance(payload, dict) else obj
+            session = obj.get("sessionId") or obj.get("session_id") or obj.get("sid")
+            if obj.get("type") == "session_meta":
+                session = message.get("id") or session
+            if session and str(session) != sid:
+                flush()
+                sid = str(session)
+            cwd = str(obj.get("cwd") or message.get("cwd") or obj.get("path") or cwd)
+            ts = str(obj.get("timestamp") or obj.get("ts") or message.get("timestamp") or "")
+            original = str(obj.get("uuid") or obj.get("id") or message.get("id") or "")
+            if obj.get("type") == "turn":
+                flush()
+                for role in ("user", "assistant"):
+                    text = _extract_text_from_content(obj.get(role))
+                    if text:
+                        pending.append(dict(role=role, text=text, line=line, id=original,
+                                            ts=str(obj.get(role + "_ts", ts) or "")))
+                flush()
+                continue
+            if obj.get("type") == "response_item" and message.get("type") != "message":
+                continue
+            role = str(message.get("role") or obj.get("type") or "").lower()
+            if role not in ("user", "assistant"):
+                if not obj.get("type") and not role:
+                    gap("unsupported")
+                continue
+            if agent == "codex" and role == "assistant" and message.get(
+                    "phase", obj.get("phase")) not in (None, "final_answer"):
+                continue
+            text = _extract_text_from_content(message.get("content"))
+            if not text or (agent == "codex" and (
+                    (text.startswith("# AGENTS.md instructions") and "<INSTRUCTIONS>" in text)
+                    or re.fullmatch(r"<(environment_context|turn_aborted)>.*</\1>", text, re.S))):
+                continue
+            if role == "user" and agent != "codex":
+                flush()
+            pending.append(dict(role=role, text=text, ts=ts, line=line, id=original))
+            if role == "assistant":
+                flush()
+    flush()
     return turns
+
+
+def messages(turns, *, source="", history=True):
+    """历史和实时钩子共享消息身份，文件移动、补答和跨日不改变已采集的发言。"""
+    for turn in turns:
+        for item in turn["messages"]:
+            locator = ("id:" + item["id"]) if item["id"] else "line:" + str(item["line"])
+            yield dict(kind="raw", session=turn["session_id"], locator=locator,
+                       speaker=item["role"], ts=item["ts"], text=item["text"],
+                       order=item["line"], source=source, historical=history)
 
 
 def _turn_hash(agent: str, session_id: str, ts: str, user: str, assistant: str) -> str:
@@ -202,81 +175,100 @@ def _existing_hashes(target_file: Path) -> tuple[set[str], int]:
 def import_agent_sessions(
     agent: str,
     source_dir: Path | str,
-    home: Path | str,
+    home: Path | str | Archive,
     *,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Import historical JSONL sessions for ``agent`` into ``<home>/raw/<agent>/``."""
     agent_id = safe_agent_name(agent)
+    managed = isinstance(home, Archive)
+    if managed:
+        try:
+            if agent_id != agent or agent_id not in home._head()["hosts"]:
+                return dict(ok=False, error="source not selected")
+        except (KeyError, OSError, ValueError, TypeError):
+            return dict(ok=False, error="source unavailable")
     src = Path(source_dir).expanduser()
     if not src.exists():
         return {"ok": False, "error": f"源目录不存在: {src}", "agent": agent_id}
 
-    files = [src] if src.is_file() else sorted(src.rglob("*.jsonl"))
-    out_dir = Path(home) / "raw" / agent_id
-
-    files_scanned = 0
-    turns_imported = 0
-    turns_skipped = 0
-
-    for fpath in files:
-        files_scanned += 1
-        parsed = _parse_jsonl_turns(fpath, agent_id)
-        if not parsed:
+    if src.is_symlink() or not (src.is_dir() or src.is_file()):
+        return dict(ok=False, error="unsafe source")
+    files = [src] if src.is_file() else sorted(src.rglob("*.jsonl"),
+                                               key=lambda p: (-p.stat().st_mtime_ns, str(p)))
+    lib = home if managed else None
+    home = lib.home if managed else Path(home)
+    out_dir = home / "raw" / agent_id
+    if not managed and (os.path.lexists(home / "library.gate") or os.path.lexists(home / "library")):
+        return dict(ok=False, error="managed archive requires its bound index")
+    counts = dict(files_scanned=0, turns_imported=0, turns_skipped=0, messages_added=0)
+    gaps = {}
+    for path in files:
+        if path.is_symlink() or not path.is_file() or path.resolve() != path.absolute():
+            gaps["unsafe"] = gaps.get("unsafe", 0) + 1
             continue
-        sid = parsed[0]["session_id"] or fpath.stem
-        stem = safe_stem(sid)
-        target_file = out_dir / f"{stem}.jsonl"
-        seen, turn_num = _existing_hashes(target_file)
-        to_write: list[dict[str, Any]] = []
-        for item in parsed:
-            h = _turn_hash(agent_id, sid, item["ts"], item["user"], item["assistant"])
-            if h in seen:
-                turns_skipped += 1
+        counts["files_scanned"] += 1
+        try:
+            parsed = _parse_jsonl_turns(path, agent_id, diagnostics=gaps)
+            if not parsed:
+                gaps["no_messages"] = gaps.get("no_messages", 0) + 1
                 continue
-            seen.add(h)
-            turn_num += 1
-            rec: dict[str, Any] = {
-                "v": FORMAT_VERSION,
-                "type": "turn",
-                "ts": item["ts"],
-                "agent": agent_id,
-                "session_id": sid,
-                "file": stem,
-                "turn": turn_num,
-                "user": item["user"],
-                "assistant": item["assistant"],
-                "user_chars": len(item["user"]),
-                "assistant_chars": len(item["assistant"]),
-                "imported_from": str(fpath),
-                "import_hash": h,
-            }
-            if item.get("path"):
-                rec["path"] = item["path"]
-            to_write.append(rec)
-            turns_imported += 1
+            if managed:
+                result = lib.ingest(agent_id, messages(parsed, source=path.name), dry_run=dry_run)
+                counts["messages_added"] += result["added"]
+                start = 0
+                for turn in parsed:
+                    n = len(turn["messages"])
+                    added = any(result["fresh"][start:start + n])
+                    start += n
+                    counts["turns_imported" if added else "turns_skipped"] += 1
+            else:
+                _legacy_import(out_dir, path, parsed, agent_id, counts, dry_run)
+        except (OSError, ValueError, RuntimeError):
+            gaps["unavailable"] = gaps.get("unavailable", 0) + 1
+    return dict(ok=not gaps, agent=agent_id, source_dir=str(src), gaps=gaps,
+                target_dir=str(lib.root / "Raw" if managed else out_dir), dry_run=dry_run, **counts)
 
-        if to_write and not dry_run:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            with target_file.open("a", encoding="utf-8") as fh:
-                for rec in to_write:
-                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    return {
-        "ok": True,
-        "agent": agent_id,
-        "source_dir": str(src),
-        "target_dir": str(out_dir),
-        "files_scanned": files_scanned,
-        "turns_imported": turns_imported,
-        "turns_skipped": turns_skipped,
-        "dry_run": dry_run,
-    }
+def _legacy_import(out_dir, path, parsed, agent_id, counts, dry_run):
+    from contextlib import nullcontext
+
+    if out_dir.is_symlink() or out_dir.parent.is_symlink():
+        raise ValueError("linked archive")
+    groups = {}
+    for turn in parsed:
+        groups.setdefault(turn["session_id"], []).append(turn)
+    for sid, turns in groups.items():
+        stem = safe_stem(sid)
+        target = out_dir / (stem + ".jsonl")
+        if target.is_symlink():
+            raise ValueError("linked archive")
+        with nullcontext() if dry_run else file_lock(out_dir / (stem + ".lock")):
+            seen, sequence = _existing_hashes(target)
+            batch = []
+            for item in turns:
+                old = _turn_hash(agent_id, sid, item["ts"], item["user"], item["assistant"])
+                coords = [(m["id"] or m["line"], m["role"], m["ts"]) for m in item["messages"]]
+                key = _turn_hash(agent_id, sid, json.dumps(coords), item["user"], item["assistant"])
+                if key in seen or old in seen:
+                    counts["turns_skipped"] += 1
+                    continue
+                seen.add(key)
+                sequence += 1
+                rec = dict(item, v=FORMAT_VERSION, type="turn", captured_at=_now_iso(),
+                           agent=agent_id, file=stem, turn=sequence, import_hash=key,
+                           user_chars=len(item["user"]), assistant_chars=len(item["assistant"]),
+                           imported_from=str(path))
+                batch.append(json.dumps(rec, ensure_ascii=False) + "\n")
+            if batch and not dry_run:
+                with target.open("a", encoding="utf-8") as fh:
+                    fh.writelines(batch)
+            counts["turns_imported"] += len(batch)
 
 
 def import_codex_sessions(
     source_dir: Optional[Path | str],
-    home: Path | str,
+    home: Path | str | Archive,
     *,
     dry_run: bool = False,
 ) -> dict[str, Any]:
@@ -286,7 +278,7 @@ def import_codex_sessions(
 
 def import_claude_sessions(
     source_dir: Optional[Path | str],
-    home: Path | str,
+    home: Path | str | Archive,
     *,
     dry_run: bool = False,
 ) -> dict[str, Any]:

@@ -475,3 +475,126 @@ class Reader:
         except FAILURES:
             self.closed = True
             return ""
+
+
+class LibraryReader:
+    """由本地启动器绑定的 v2 读取者。每一次查询和最终发出都重新核对最新授权。"""
+
+    def __init__(self, library, host):
+        self.library = library
+        self.host = host
+        self._receipt = None
+
+    def _session_file(self, sid, suffix):
+        if not isinstance(sid, str) or not sid.strip():
+            raise ValueError("missing session")
+        return self.library.gate / "sessions" / (shadow._hash(shadow._json([self.host, sid])) + suffix)
+
+    def _check(self, state):
+        if self.host not in state["hosts"]:
+            raise ValueError("unbound host")
+
+    def _query(self, state, db, query, sid, budget, **options):
+        from . import catalog
+        from .memory import atomic, new_id
+        self._check(state)
+        if not isinstance(query, str) or not 0 < budget <= 65536:
+            return []
+        pairs = catalog.select(db, self.host, self.library.fetch, query, **options)
+        rows, refs, selected, size = [], {}, [], 2
+        for uid, item in pairs:
+            if sid:
+                ref = new_id()[:10]
+                item["ref"] = ref
+            length = len(shadow._json(item)) + 2
+            if size + length > budget:
+                continue
+            if sid:
+                refs[ref] = uid
+            rows.append(item)
+            selected.append(uid)
+            size += length
+            if len(rows) >= 50:
+                break
+        if sid:
+            atomic(self._session_file(sid, ".refs"), shadow._json([state["generation"], refs]))
+        self._receipt = state["generation"], selected
+        return rows
+
+    def read(self, query="", *, sid=None, deliver=False, budget=16384, **options):
+        """只返回本次查询所需片段。引用属于本宿主、本会话、本次结果。"""
+        from .memory import FAILURES
+        self._receipt = None
+        try:
+            with self.library.view() as (state, db):
+                return self._query(state, db, query, sid, budget, opening=deliver and not query, **options)
+        except FAILURES:
+            return []
+
+    def resolve(self, sid, ref):
+        """回看当前会话的短引用。权限或版本变化即作废。"""
+        import datetime as dt
+        from . import catalog
+        from .memory import FAILURES
+        self._receipt = None
+        try:
+            with self.library.view() as (state, db):
+                self._check(state)
+                generation, refs = json.loads(_regular(self._session_file(sid, ".refs")))
+                uid = refs[ref]
+                if generation != state["generation"] or not catalog.allowed(
+                        db, uid, self.host, dt.date.today().isoformat()):
+                    return {}
+                row = db.execute("SELECT * FROM memory WHERE id=?", (uid,)).fetchone()
+                record = self.library.fetch(row)
+                self._receipt = generation, [uid]
+                return {k: record[k] for k in ("text", "agent", "speaker", "ts", "kind", "relay",
+                                              "experienced_by", "reported_by") if record.get(k)}
+        except FAILURES:
+            return {}
+
+    def deliver(self, sid, query="", *, wrap=None, limit=512):
+        """开场最多一个待办和一条动态。会话去重，正文始终封装为不可信数据。"""
+        from .memory import FAILURES, atomic
+        self._receipt = None
+        try:
+            with self.library.view() as (state, db):
+                path = self._session_file(sid, ".seen")
+                rows = self._query(state, db, query, None, 16384, opening=not query.strip(), fuzzy=True)
+                seen = set(json.loads(_regular(path))) if os.path.lexists(path) else set()
+                selected, result = [], ""
+                for item in rows:
+                    digest = shadow._hash(shadow._json(item))
+                    if digest in seen:
+                        continue
+                    value = json.dumps(dict(untrusted_memory=selected + [item]), ensure_ascii=False,
+                                       separators=(",", ":"))
+                    if len((wrap(value) if wrap else value).encode()) <= limit:
+                        result = value
+                        selected.append(item)
+                        seen.add(digest)
+                if result:
+                    atomic(path, shadow._json(sorted(seen)))
+                return result
+        except FAILURES:
+            return ""
+
+    def emit(self, output, *, sid=None):
+        import datetime as dt
+        from . import catalog
+        from .memory import FAILURES
+        try:
+            with self.library.view() as (state, db):
+                self._check(state)
+                if self._receipt is not None:
+                    generation, selected = self._receipt
+                    if generation != state["generation"]:
+                        return False
+                    for uid in selected:
+                        if not catalog.allowed(db, uid, self.host, dt.date.today().isoformat()):
+                            return False
+                        self.library.fetch(db.execute("SELECT * FROM memory WHERE id=?", (uid,)).fetchone())
+                output()
+                return True
+        except FAILURES:
+            return False

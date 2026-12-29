@@ -309,10 +309,15 @@ class RawSearch:
             if self._reader is not None:
                 # 无独立授权的时间窗、原文、记事、冷库及未识别来源，一律不能回退为 all。
                 rows = []
-                if (source in (None, "synthesis", "all") and not any((agent, path, since, until))
+                from .readgate import LibraryReader
+                if isinstance(self._reader, LibraryReader):
+                    if not path and isinstance(query, str) and query.strip() and max_chars > 0 and max_results > 0:
+                        rows = self._reader.read(query, budget=min(65536, max_chars), source=source, agent=agent,
+                                                 since=since, until=until, sort=sort, fuzzy=fuzzy)
+                elif (source in (None, "synthesis", "all") and not any((agent, path, since, until))
                         and isinstance(query, str) and query.strip() and max_results > 0 and max_chars > 0):
                     rows = self._reader.read(query, budget=min(65536, max_chars))
-                hits = [dict(item, kind="synthesis", snippet=item["text"], entry=item.get("title", ""))
+                hits = [dict(item, kind=item.get("kind", "synthesis"), snippet=item["text"], entry=item.get("title", ""))
                         for item in rows[:max_results]]
                 return dict(ok=True, source=SOURCE_MARK, hits=len(rows), returned=len(hits),
                             truncated=len(hits) < len(rows), results=hits)

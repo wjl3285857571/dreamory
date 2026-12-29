@@ -184,11 +184,27 @@ def reconcile(rows, proven):
     return outcomes
 
 
-_TASK = re.compile(r"(?:待办|未完成)[:：]\s*(.+)")
+_TASK = re.compile(
+    r"(?:待办[:：]|未完成[:：]|(?:我|我们)?(?:今天|明天|后天|今晚|下周|下次|回头|稍后)?"
+    r"(?:还得|还要|还需要|记得|记着|别忘了?|提醒我|计划)|"
+    r"(?:我|我们)?(?:今天|明天|后天|今晚|下周|下次|回头|稍后)要)\s*([^？?。\n]+)[。！!]?"
+)
+_END = re.compile(r"(?:我|我们)?(已(?:经)?完成|已(?:经)?取消|已关闭|取消待办)[:：]?\s*([^？?。\n]+)[。！!]?")
+
+
+def task_event(text):
+    """从完整的直接陈述提取状态。建议、转述、问句不改变任务。"""
+    if triage.context_only("", text):
+        return None
+    done = _END.fullmatch(text.strip())
+    if done:
+        return ("cancelled" if "取消" in done[1] else "done"), done[2].strip()
+    name = task(text)
+    return ("open", name) if name else None
 
 
 def task(text):
-    match = _TASK.fullmatch(text)
+    match = _TASK.fullmatch(text.strip()) if not triage.context_only("", text) else None
     return match[1].strip() if match else None
 
 

@@ -140,3 +140,123 @@ def record(home, raw, source, turns):
         raise ValueError("invalid historical view")
     return dict(completed=len(items), reused=reused, backfilled=len(items)-reused,
                 unpaired_old=len(pending))
+
+
+def _archive_messages(home, files):
+    """订正优先。已有对账前缀只采纳验证过的对话，后续新增仍按物理位置接上。"""
+    prefixes = {}
+    for key in files:
+        if not key.startswith("dreaming/history/"):
+            continue
+        path = home / key
+        proof = json.loads(_read(home, key))["raw"]
+        source = proof["path"]
+        prefixes[source] = proof["size"]
+        for turn in verify(home, path):
+            yield source, "codex", dict(turn, session_id=Path(source).stem), turn["lines"][-1]
+    for key in files:
+        if not key.endswith(".jsonl") or not key.startswith(("dreaming/raw/", "dreaming/raw-peer/", "raw/")):
+            continue
+        start = prefixes.get(key, 0)
+        data = _read(home, key)
+        offset = data[:start].count(b"\n")
+        text = data[start:].decode()
+        if not start and key.startswith("dreaming/raw/"):
+            patch = corrections.path_for(home / key)
+            if patch.exists():
+                text = corrections._apply(text, json.loads(_read(home, patch.relative_to(home))))
+        for i, line in enumerate(text.split("\n"), offset + 1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get("type") != "turn":
+                continue
+            # 旧全局文件没有助手字段时不能凭会话名、项目名或文本推定归属。
+            agent = Path(key).parent.name if key.startswith("raw/") else ""
+            yield key, agent, row, i
+
+
+def _archive_notes(home, files):
+    """仅抵消时间、会话、类型、正文四者完全相同的 inbox / journal 镜像。"""
+    mirrors = defaultdict(int)
+    for inbox in (True, False):
+        for key in files:
+            if not (key.startswith("inbox/") if inbox else key.startswith("dreaming/journal")):
+                continue
+            for i, line in enumerate(_read(home, key).split(b"\n"), 1):
+                if not line.strip():
+                    continue
+                obj = json.loads(line)
+                if obj.get("type") not in ("daily", "decision", "fact", "fix"):
+                    continue
+                token = tuple(obj.get(k, "") for k in ("ts", "session_id", "type", "text"))
+                if inbox:
+                    mirrors[token] += 1
+                elif mirrors[token]:
+                    mirrors[token] -= 1
+                    continue
+                yield key, Path(key).stem if inbox else "", obj, i
+
+
+def upgrade(lib, directory):
+    """从已核准的 v1 最新代迁入。旧库不动，未获批原话、日记和摘要只归所有者。"""
+    from . import readgate, lineage
+    directory = Path(directory).absolute()
+    result = dict(messages=0, notes=0, summaries=0, approved=0, added=0, gaps=0)
+    grouped = defaultdict(list)
+    with readgate._locked(directory.parent) as store:
+        state = readgate._load(store)
+        if state["mode"] != "candidate" or state["generation"] != directory.name:
+            raise ValueError("expected the active candidate")
+        readgate._source_current(state)
+        readgate._current(directory)
+        view = shadow.VerifiedView(directory)
+        doc = shadow.verify(directory)
+        selected = lib._head()["hosts"]
+        host = state["host"]
+        for key, row in view.entries():
+            if row["scope"] in ("blocked", "superseded"):
+                continue
+            if lineage.active(row):
+                title, body = view.read(key, row)
+            else:
+                value = b"".join(_read(directory, p) for p in row["parts"]).decode()
+                title, _, body = value.partition("\n")
+                if shadow._hash(body.encode()) != row["digest"]:
+                    raise ValueError("summary mismatch")
+            if not body.strip():
+                result["gaps"] += 1
+                continue
+            # 仅保留该宿主实际能读的版本。过期的开场提醒仍可作为未结任务查询。
+            probe = {k: v for k, v in row.items() if k != "continuity"}
+            active = host in selected and shadow.permitted(probe, host, state["topics"])
+            if row.get("depends"):
+                active = False
+            owner = host if active else ""
+            grouped[owner].append(dict(kind="summary", speaker="summary", title=title, text=body,
+                ts=row.get("recorded_at") or row.get("effective_at") or "", historical=True,
+                until=row.get("until") or "", session="v1/" + row["origin"],
+                source=key, locator=key + "/" + row["revision"], private=bool(row.get("personal"))))
+            result["summaries"] += 1
+            result["approved"] += int(active)
+        for origin, files in doc["sources"].items():
+            home = directory / "archive" / origin
+            for key, agent, row, i in _archive_messages(home, files):
+                for role in ("user", "assistant"):
+                    text = row.get(role)
+                    if not isinstance(text, str) or not text.strip():
+                        continue
+                    grouped[""].append(dict(kind="raw", agent=agent, speaker=role, text=text,
+                        ts=row.get(role + "_ts", row.get("ts")) or "", order=i, historical=True,
+                        session=row.get("session_id") or row.get("sid") or Path(key).stem,
+                        locator=f"{origin}/{key}/{i}", source=key))
+                    result["messages"] += 1
+            for key, agent, row, i in _archive_notes(home, files):
+                grouped[""].append(dict(kind=row["type"], text=row["text"], ts=row.get("ts", ""),
+                    session=row.get("session_id", ""), locator=f"{origin}/{key}/{i}", source=key,
+                    agent=agent, order=i, historical=True))
+                result["notes"] += 1
+        readgate._source_current(state)
+        for owner in sorted(grouped):
+            result["added"] += lib.ingest(owner, grouped[owner])["added"]
+    return result
