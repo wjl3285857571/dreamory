@@ -281,6 +281,10 @@ class RawSearch:
     """只读检索器。没有任何写路径（无 open('w')、无 os.replace、无 mkdir）。"""
 
     def __init__(self, home: Path | str, *, reader=None) -> None:
+        from .config import managed
+        if reader is None and managed(home):
+            from .readgate import Reader
+            reader = Reader(None, None)
         self._reader = reader
         self._home = Path(home)
         self._dreaming_dir = self._home / "dreaming"
@@ -303,6 +307,9 @@ class RawSearch:
         sort: str = "relevance",
         include_retired: bool = True,
         fuzzy: bool = False,
+        session_id: Optional[str] = None,
+        project: Optional[str] = None,
+        history: bool = False,
     ) -> dict[str, Any]:
         """检索综合稿、冷库、raw 档案馆与 journal/inbox，返回带来源层与出处的结果；永远不写文件。"""
         try:
@@ -313,7 +320,8 @@ class RawSearch:
                 if isinstance(self._reader, LibraryReader):
                     if not path and isinstance(query, str) and query.strip() and max_chars > 0 and max_results > 0:
                         rows = self._reader.read(query, budget=min(65536, max_chars), source=source, agent=agent,
-                                                 since=since, until=until, sort=sort, fuzzy=fuzzy)
+                                                 since=since, until=until, sort=sort, fuzzy=fuzzy,
+                                                 sid=session_id, project=project, history=history)
                 elif (source in (None, "synthesis", "all") and not any((agent, path, since, until))
                         and isinstance(query, str) and query.strip() and max_results > 0 and max_chars > 0):
                     rows = self._reader.read(query, budget=min(65536, max_chars))
@@ -363,6 +371,8 @@ class RawSearch:
             sort=args.get("sort") if isinstance(args.get("sort"), str) else "relevance",
             include_retired=True if include_retired is None else bool(include_retired),
             fuzzy=bool(args.get("fuzzy", False)),
+            session_id=args.get("session_id"),
+            project=args.get("project"), history=args.get("history") is True,
         )
 
     def handle_tool_call(self, tool_name: str, args: Any) -> str:

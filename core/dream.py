@@ -2685,3 +2685,81 @@ def _mark_consolidated(home: Path, date: str) -> list[str]:
     os.replace(tmp, cpath)  # 幂等锚点，原子落盘
     _log(home, f"consolidated date={date} +{machines} -> {merged}")
     return machines
+
+
+def _changes_since(library, state, checkpoint):
+    """沿已封口的增量链回溯，先核对断点，再处理晚到消息和订正。"""
+    from . import readgate, shadow
+    previous = state["generation"]
+    ids = set(checkpoint.get("pending", ()))
+    for i in range(state["seq"], checkpoint.get("seq", 0), -1):
+        data = readgate._regular(library._version(i))
+        event = json.loads(data)
+        if shadow._hash(data) != previous or event["seq"] != i:
+            raise ValueError("unverified maintenance delta")
+        previous = event["previous"]
+        ids.update(event.get("added", {}))
+        ids.update(c["id"] for c in event.get("changes", ()) if c["action"] in ("correct", "withdraw"))
+    if previous != checkpoint.get("generation", ""):
+        raise ValueError("unverified maintenance checkpoint")
+    return ids
+
+
+def review_increment(library, through):
+    """统一库的本地增量复盘。处理日和事件日分离，未到期的原始编号留给下一次。"""
+    from . import catalog, evolution, memory, organize, readgate, shadow
+    path = library.gate / "night.json"
+    checkpoint = json.loads(readgate._regular(path)) if os.path.lexists(path) else {}
+    report = dict(processed=0, unknown_date=0, days=[], methods=0, skills_created=0,
+                  corrections=0, withdrawn=0, superseded=0, open_items=0)
+    with library.view(write=True) as (state, db):
+        updates, pending, days = {}, [], {}
+        for uid in sorted(_changes_since(library, state, checkpoint)):
+            row = db.execute("SELECT * FROM memory WHERE id=?", (uid,)).fetchone()
+            if not row:
+                raise ValueError("missing maintenance source")
+            if row["withdrawn"]:
+                report["withdrawn"] += 1
+                continue
+            day = row["day"]
+            if not day:
+                report["unknown_date"] += 1
+                continue
+            if day > through:
+                pending.append(uid)
+                continue
+            report["processed"] += 1
+            n, size = days.get(day, (0, 0))
+            record = library.fetch(row)
+            text = record["text"]
+            days[day] = (n + 1, size + len(text))
+            if row["revision"]:
+                report["corrections"] += 1
+            if not row["current"]:
+                report["superseded"] += 1
+                continue
+            if (not row["owner"] or row["context"] or row["private"] or
+                    not catalog.allowed(db, uid, row["owner"], through, fetch=library.fetch)):
+                continue
+            value = ""
+            if row["speaker"] == "user" and organize._preference(text.strip()):
+                value = "preference"
+            elif row["kind"] in ("fix", "practice"):
+                value, created = evolution.practice_group(library.home, row["owner"], text,
+                                                          create=not row["historical"])
+                report["methods"] += int(created)
+            if value and row["curated"] != value:
+                updates[uid] = (row["digest"], value)
+        report["days"] = sorted(days)
+        report["pending"] = len(pending)
+        report["open_items"] = db.execute("""SELECT COUNT(*) FROM memory
+            WHERE state='open' AND current AND NOT withdrawn AND day<>'' AND day<=?""", (through,)).fetchone()[0]
+        if updates:
+            state = library._commit(db, state, dict(curate=updates))
+        if state["seq"] != checkpoint.get("seq") or pending != checkpoint.get("pending"):
+            levels = checkpoint.get("levels", {})
+            for day, (count, size) in days.items():
+                levels[day] = _day_level(count, size, library.home)
+            memory.atomic(path, shadow._json(dict(seq=state["seq"], generation=state["generation"],
+                          pending=pending, levels=levels, last=report)))
+    return report

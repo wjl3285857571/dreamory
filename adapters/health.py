@@ -133,3 +133,40 @@ def runtime(home, label=None):
         except (OSError, subprocess.TimeoutExpired):
             result["status"] = "error"
     return result
+
+
+PORTS = ("mcp", "query", "opening", "prompt", "capture", "native")
+
+
+def observe(reader, port):
+    """端口首次实际被调用时只记标记，不收集参数、会话或对话。不能用作授权。"""
+    from core import memory
+    try:
+        lib = reader.library
+        profile = lib.profile(reader.host)
+        if port not in PORTS or not profile.get("connection"):
+            return
+        path = lib.gate / "sessions" / (profile["connection"] + "." + port)
+        if not path.exists():
+            memory.atomic(path, b"1")
+    except memory.FAILURES:
+        return
+
+
+def observations(lib, profile):
+    from core import readgate
+    key = profile.get("connection")
+    return [port for port in PORTS if key and
+            (lib.gate / "sessions" / (key + "." + port)).is_file()
+            and readgate._regular(lib.gate / "sessions" / (key + "." + port)) == b"1"]
+
+
+def capture_gaps(lib, profile):
+    from core import readgate
+    counts = {}
+    if profile.get("connection"):
+        for path in (lib.gate / "sessions").glob(profile["connection"] + "-*.gap"):
+            for reason, total in json.loads(readgate._regular(path)).items():
+                if reason in ("malformed", "unsupported", "invalid_time", "not_saved") and type(total) is int:
+                    counts[reason] = counts.get(reason, 0) + total
+    return counts

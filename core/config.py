@@ -223,3 +223,8 @@ def detect_host_synthesis_mode(home: Path | None = None) -> str:
     if (base / HOST_MEMORY_RELPATH).is_file() or (base / HOST_USER_RELPATH).is_file():
         return SYNTHESIS_MODE_UNDERSTANDING
     return SYNTHESIS_MODE_FULL
+
+
+def managed(home):
+    """任一受保护标记尚在就禁止静默退回旧全文路径。"""
+    return any(os.path.lexists(Path(home) / name) for name in ("library", "library.gate"))

@@ -26,7 +26,7 @@ the prefetch thread itself via ``spawn_context_thread``).
 from __future__ import annotations
 
 import datetime
-from . import review
+from . import review, config as home_config
 import hashlib
 import json
 import os
@@ -253,6 +253,8 @@ class SynthesisDelivery:
         decision may no longer hold — the state record now exists). State is
         persisted only when ``prefetch`` actually delivers the text.
         """
+        if home_config.managed(self._dreaming_dir.parent):
+            return
         try:
             text, fingerprint, pending_record = self._prepare(session_id, config)
             with self._lock:
@@ -265,6 +267,8 @@ class SynthesisDelivery:
 
     def prefetch(self, query: str, *, session_id: str, config: dict) -> str:
         """Deliver SYNTHESIS for this turn: full text per the state machine, else ``""``."""
+        if home_config.managed(self._dreaming_dir.parent):
+            return ""
         try:
             key = str(session_id or "")
             with self._lock:
@@ -513,6 +517,8 @@ def assemble_delivery(
     if reader is not None:
         return reader.deliver(session_id, query)
     base = Path(home)
+    if home_config.managed(base):
+        return ""
     d = delivery_obj if delivery_obj is not None else SynthesisDelivery(base)
     parts: list[str] = []
     synth_brief = d.prefetch(query, session_id=session_id, config=config)

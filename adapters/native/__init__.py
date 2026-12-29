@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -23,7 +24,10 @@ except ImportError:  # 公开/CI 环境未装 Hermes 宿主时提供最小协议
     class MemoryProvider:  # type: ignore[no-redef]
         pass
 
-from core import config, delivery, journal, search, storage, strength
+from core import config, delivery, inbox, journal, search, storage, strength
+from adapters import health
+from adapters.index import Library
+from core.memory import FAILURES
 
 # STATIC system-prompt pointer text (rebuilt only at session start and after each
 # compression commit). Pure static bytes — no timestamps, no variables, or the
@@ -50,6 +54,7 @@ class DreamingMemoryProvider(MemoryProvider):
     pre_compress_checkpoint_api_version = 2
 
     def __init__(self) -> None:
+        self._reader = None
         self._session_id: str = ""
         self._agent_identity: str = ""
         self._home: Optional[Path] = None  # bound from initialize()'s hermes_home
@@ -68,6 +73,13 @@ class DreamingMemoryProvider(MemoryProvider):
     def is_available(self) -> bool:
         """Config readable/creatable? No network, no threads. Failure reason goes
         into ``unavailable_reason()``."""
+        home = os.environ.get("DREAMORY_HOME")
+        if home and config.managed(home):
+            try:
+                return Library(home).profile("hermes")["capture"] == "native"
+            except FAILURES:
+                self._unavailable_reason = "protected memory unavailable"
+                return False
         cfg, err = config.load_config()
         if err:
             self._unavailable_reason = err
@@ -86,6 +98,15 @@ class DreamingMemoryProvider(MemoryProvider):
         self._agent_identity = str(kwargs.get("agent_identity") or "")
         home = kwargs.get("hermes_home")
         self._home = Path(home) if home else None
+        bound = kwargs.get("dreamory_home") or os.environ.get("DREAMORY_HOME")
+        self._reader = None
+        if kwargs.get("dreamory_home") or bound and config.managed(bound) or self._home and config.managed(self._home):
+            self._home = Path(bound or self._home)
+            self._reader = Library(self._home).reader("hermes")
+            self._storage = self._journal = self._delivery = self._strength = None
+            self._search = search.RawSearch(self._home, reader=self._reader)
+            health.observe(self._reader, "native")
+            return
         cfg, err = config.load_config(self._home)
         self._config = cfg if not err else {}
         if self._home is not None:
@@ -101,16 +122,31 @@ class DreamingMemoryProvider(MemoryProvider):
         self._strength = strength.StrengthLedger(self._home or config.hermes_home())
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
+        if self._reader is not None:
+            from adapters.readgate import tool_schemas
+            return tool_schemas(session=False)
         return [journal.TOOL_SCHEMA, search.TOOL_SCHEMA]
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
         """``dreaming_record`` → append one journal entry; ``dreaming_search`` →
         read-only 原文检索（命中 journal 条目时记「被用」到旁路强度账）。Always a
         JSON string, never raises."""
+        if self._reader is not None:
+            if not isinstance(args, dict):
+                return json.dumps(dict(ok=False, error="invalid arguments"))
+            args = dict(args, session_id=self._session_id)
+            if tool_name == journal.TOOL_NAME:
+                return json.dumps(inbox.record(self._reader.library, "hermes", args.get("type"), args.get("text"),
+                                               session=self._session_id, event_id=args.get("event_id", "")))
+            if tool_name == "dreaming_review":
+                return json.dumps(self._reader.review(self._session_id, args.get("ref"), args.get("action"),
+                                                      args.get("text")), ensure_ascii=False)
         if tool_name == search.TOOL_NAME:
             if self._search is None:
                 return f'{{"ok": false, "error": "unknown tool: {tool_name}"}}'
             result = self._search.run(args)
+            if self._reader is not None and result.get("ok"):
+                health.observe(self._reader, "query")
             if result.get("ok") and self._strength is not None:
                 hits = [h for h in result.get("results", [])
                         if h.get("kind") in ("journal", "journal_peer")]
@@ -122,11 +158,16 @@ class DreamingMemoryProvider(MemoryProvider):
                                               session_id=self._session_id)
 
     def system_prompt_block(self) -> str:
+        if self._reader is not None:
+            return "Dreamory 仅补充已授权的记忆。引用注明来源，勿把转述当亲历。" + journal.RECORDING_RULES
         return PROMPT_BLOCK
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Per-turn delivery: unified 5-section briefing (index / recent changes /
         DREAM / daily / journal increment). Returns ``""`` when nothing changed."""
+        if self._reader is not None:
+            health.observe(self._reader, "opening")
+            return self._reader.deliver(session_id or self._session_id, query, include_brief=True)
         if self._delivery is None and self._journal is None:
             return ""
         sid = session_id or self._session_id
@@ -155,6 +196,13 @@ class DreamingMemoryProvider(MemoryProvider):
         """Append the full turn (user + assistant, untruncated) to
         ``<home>/dreaming/raw/<session>.jsonl``. Failures are swallowed inside
         RawStorage (dev.log only) and never reach the conversation turn."""
+        if self._reader is not None:
+            latest = next((m for m in reversed(messages or []) if isinstance(m, dict) and m.get("id")), {})
+            result = inbox.turn(self._reader.library, "hermes", "native", session_id or self._session_id,
+                                user_content, assistant_content, event_id=str(latest.get("id", "")))
+            if result["ok"] and not result.get("queued"):
+                health.observe(self._reader, "capture")
+            return
         if self._storage is not None:
             self._storage.record_turn(
                 session_id or self._session_id, user_content, assistant_content,

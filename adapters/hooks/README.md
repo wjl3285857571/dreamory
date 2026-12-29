@@ -1,5 +1,7 @@
 # dreaming hooks 适配层（首发 Claude Code `SessionStart` / `Stop`）
 
+> v0.4.8 统一库用 `dreamory setup codex claude antigravity` 选择要接入的宿主，按需删去未选名称。受信任的宿主命令带固定 `--memory-host`。`doctor --hosts` 显示观察到的入口，接入后请用虚构问题核对实际递送。下文仅适用于旧式独立适配器。
+
 把 `core/` 的开场递送与结束捕获能力接到 **Claude Code 生命周期钩子**上。本适配层是
 **薄壳**：只做钩子协议翻译，业务逻辑全部委托 `core.*`，零外部依赖（纯标准库）、零
 Hermes 宿主依赖（不 `import agent.*`）。

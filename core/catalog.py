@@ -15,12 +15,15 @@ CREATE TABLE memory (
     agent TEXT NOT NULL, speaker TEXT NOT NULL, kind TEXT NOT NULL,
     stamp TEXT, day TEXT, moment TEXT, position INTEGER, stream TEXT,
     subject TEXT, state TEXT, context TEXT, project TEXT, private INTEGER,
-    historical INTEGER, until_day TEXT, withdrawn INTEGER DEFAULT 0, current INTEGER DEFAULT 1
+    historical INTEGER, until_day TEXT, withdrawn INTEGER DEFAULT 0, current INTEGER DEFAULT 1,
+    curated TEXT DEFAULT '', choice INTEGER DEFAULT 0, legacy TEXT DEFAULT '', topic TEXT DEFAULT ''
 );
 CREATE INDEX timeline ON memory(day,moment,agent,stream,position);
 CREATE INDEX versions ON memory(subject,moment);
 CREATE INDEX kind ON memory(kind,current);
-CREATE TABLE access(id TEXT, host TEXT, PRIMARY KEY(host,id)) WITHOUT ROWID;
+CREATE INDEX cross_host ON memory(topic, current, moment);
+CREATE TABLE migrated(root TEXT PRIMARY KEY, generation TEXT) WITHOUT ROWID;
+CREATE TABLE access(id TEXT, host TEXT, basis TEXT DEFAULT 'manual', PRIMARY KEY(host,id)) WITHOUT ROWID;
 CREATE TABLE related(child TEXT, parent TEXT, PRIMARY KEY(child,parent)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE terms USING fts5(tokens, content='', detail=none, tokenize="unicode61 tokenchars '_./:-'" );
 """
@@ -28,9 +31,12 @@ KINDS = ("raw", "daily", "decision", "fact", "fix", "summary", "practice")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _COMPLETION = re.compile(r"已完成|通过测试|测试通过|待测试|修复|待验收|待发布")
 _PROJECT = re.compile(r"(?:[\w-]{2,32}\s*项目|项目[：:「《]|开发|部署|版本|代码|验收|测试|发布|接口)", re.I)
-_SPOKEN = re.compile(r"^(?:请|帮我|查询|查一下|关于|想知道|告诉我|我当时|我说过|我们|现在|目前|最近|昨天|今天|之前|以前|过去|原话|当时|最新的?)+")
+_SPOKEN = re.compile(r"^(?:请问|请|帮我|这次|需要|我想|查询|查一下|回顾一下|复核一下|复核|关于|想知道|告诉我|我当时|我说过|我们|现在|目前|最近|昨天|今天|之前|以前|过去|原话|当时|最新的?)+")
 _HISTORY = re.compile(r"当时|过去|原定|以前|旧版|历史|之前|曾经|\bhistory\b", re.I)
 _QUOTE = re.compile(r"原话|原文|怎么说|谁说|逐字|原句|\bverbatim\b", re.I)
+_OPEN = re.compile(r"(?:我还?|我们还?|还有?|有什么|有哪些|什么|哪些|的|列出|看看)*"
+                   r"(?:待办|未结|没做完|没完成|未完成|没办完|没解决|尚未解决)"
+                   r"(?:的|任务|事(?:项|情)?|清单|有哪些|还有哪些|有什么|呢|吗|[？?。 ])*")
 _ALIASES = (("发布", "上线", "发版"), ("撤销", "取消"), ("截止", "期限"),
             ("导出", "输出"), ("核对", "复核"), ("回退", "回滚"), ("未完成", "待办", "没做完"))
 
@@ -65,12 +71,19 @@ def attributes(record):
     text, kind = record["text"], record["kind"]
     label = record.get("title", "")
     context = triage.context_only(label, text) or ""
+    if (kind == "raw" and not context and record["speaker"] == "user" and
+            re.match(r"^(?:请|帮我|这次需要|我想)(?:查|核对|复核|看|回顾|确认一下)", text)):
+        context = "proposal"
     task = organize.task_event(text) if record["speaker"] != "assistant" else None
     project = record.get("project", "")
     if not project:
         match = organize._NAMES.search(text)
         if match:
             project = next(filter(None, match.groups())).strip()
+    if not project:
+        direct = re.match(r"^([一-鿿]{2,12})项目", text.strip())
+        if direct:
+            project = direct[1]
     state, subject = "", record.get("subject", "")
     if task:
         state, name = task
@@ -80,12 +93,37 @@ def attributes(record):
         match = re.fullmatch(r"([^，。！？\n]{2,48}?)(?:已经|最后|现在|最终)?(?:决定采用|决定用|改用|改为|定为|确定为|选用)([^，。！？\n]+)[。]?", text)
         if match and record["speaker"] != "assistant":
             subject = "choice/" + match[1].strip()
+    choice = bool(subject and not state and not context)
+    if not subject and record["speaker"] == "user":
+        preference = organize._preference(text.strip())
+        if preference:
+            subject = "preference/" + "/".join(preference[1:])
     if context:
         subject, state = "", ""
+    topic = _key([project.casefold(), subject.casefold()]) if subject and project else ""
     if subject:
         subject = _key([record["owner"], project.casefold(), subject.casefold()])
     return dict(subject=subject, state=state, context=context, project=project.casefold(),
+                choice=choice, topic=topic,
                 private=bool(record.get("private") or organize.restricted(label + "\n" + text)))
+
+
+def shareable(record):
+    """只在操作者已授权的决定流内收窄范围。文字本身绝不创建权限。"""
+    if (record.get("historical") or record["kind"] not in ("raw", "decision")
+            or record["speaker"] not in ("user", "note") or record.get("depends")):
+        return False
+    text = record["text"]
+    if not text.isprintable() or len(text) > 160 or re.search(
+            r"私人|私密|隐私|保密|机密|秘密|内部|家庭|家里|家人|父母|女儿|儿子|孩子|同事|我的|姓名|乳名|"
+            r"医疗|病历|病情|身份证|银行卡|卡号|工资|收入|住址|地址|电话|手机|微信|口令|密码|邮箱|"
+            r"密钥|钥匙|令牌|凭证|不共享|禁止转发|告诉别|别告诉|不要告诉|外传|不公开|保留本地|"
+            r"\b(?:secret|token|private|credential|password|key)\b|[?？;；，,]|[。！!].|@|://|\d{8,}", text, re.I):
+        return False
+    attrs = attributes(record)
+    return (not attrs["private"] and not attrs["context"] and not attrs["state"]
+            and bool(re.fullmatch(r"(?:[\w-]{2,32}\s*项目|项目[「《][^」》]{2,32}[」》])"
+                                  r".{0,36}(?:已决定|决定|改用|改为|定为|拍板|确定采用).+", text)))
 
 
 def index_record(db, record, digest, revision, *, old=None):
@@ -101,20 +139,28 @@ def index_record(db, record, digest, revision, *, old=None):
         db.execute("DELETE FROM access WHERE id=?", (uid,))
     cursor = db.execute("""INSERT INTO memory
         (id,identity,original,digest,revision,owner,agent,speaker,kind,stamp,day,moment,position,
-         stream,subject,state,context,project,private,historical,until_day)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+         stream,subject,state,context,project,private,historical,until_day,choice,legacy,topic)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (uid, record["identity"], record["original"], digest, revision, record["owner"],
          record["agent"], record["speaker"], record["kind"], record["ts"], day, moment,
          record["order"], _key([record["agent"], record["session"]]), meta["subject"],
          meta["state"], meta["context"], meta["project"], meta["private"],
-         bool(record.get("historical")), record.get("until", "")))
+         bool(record.get("historical")), record.get("until", ""), meta["choice"], record.get("legacy", ""), meta["topic"]))
     db.execute("INSERT INTO terms(rowid,tokens) VALUES(?,?)",
                (cursor.lastrowid, _terms(record.get("title", "") + "\n" + record["text"])))
     if record["owner"]:
-        db.execute("INSERT INTO access VALUES(?,?)", (uid, record["owner"]))
+        basis = "import" if not revision and record.get("historical") and record["kind"] == "raw" else "manual"
+        db.execute("INSERT INTO access VALUES(?,?,?)", (uid, record["owner"], basis))
     db.executemany("INSERT OR IGNORE INTO related VALUES(?,?)",
                    [(uid, parent) for parent in record.get("depends", [])])
     return meta["subject"], day
+
+
+# current 标记整条链末端。如有未来日期，取截至查询日的末端（含撤回，避免回退到旧决定）。
+_CURRENT = """(m.day='' OR m.day<=?) AND (m.current OR (m.subject<>'' AND m.id=(
+    SELECT a.id FROM memory a WHERE a.subject=m.subject AND a.day<=?
+    ORDER BY a.moment DESC, a.state IN ('done','cancelled') DESC, a.agent DESC,
+             a.stream DESC, a.position DESC, a.identity DESC LIMIT 1)))"""
 
 
 def update_subjects(db, subjects):
@@ -162,14 +208,27 @@ def daily(db, day, fetch):
 def long_term(db, fetch):
     out = ["# LongTerm"]
     prev = None
-    for row in db.execute("""SELECT * FROM memory WHERE current AND NOT withdrawn AND context=''
-        AND owner<>'' AND (kind IN ('decision','fact','summary') OR (subject<>'' AND state=''))
-        AND (until_day='' OR until_day>=?) AND (day='' OR day<=?) AND state=''
-        ORDER BY owner, moment DESC, identity""", (dt.date.today().isoformat(),) * 2):
+    for row in db.execute("""SELECT * FROM memory m WHERE """ + _CURRENT + """ AND NOT withdrawn AND context=''
+        AND owner<>'' AND (kind IN ('decision','fact','summary') OR curated='preference' OR choice)
+        AND (until_day='' OR until_day>=?) AND state=''
+        ORDER BY owner, moment DESC, identity""", (dt.date.today().isoformat(),) * 3):
         if prev != row["owner"]:
             prev = row["owner"]
             out.append("\n## " + prev)
         out.append(_line(row, fetch(row)["text"]))
+    return "\n".join(out) + "\n"
+
+
+def practices(db, fetch):
+    """按依据组展示一次。只写所有者本地投影，撤回最后一份依据后清空。"""
+    out, groups = ["# Practices"], set()
+    for row in db.execute("""SELECT * FROM memory WHERE NOT withdrawn AND context='' AND owner<>''
+               AND kind IN ('fix','practice') AND (until_day='' OR until_day>=?)
+               ORDER BY moment DESC, identity""", (dt.date.today().isoformat(),)):
+        key = row["curated"] or row["id"]
+        if key not in groups:
+            groups.add(key)
+            out.append(_line(row, fetch(row)["text"]))
     return "\n".join(out) + "\n"
 
 
@@ -189,17 +248,23 @@ def _variants(query):
                         yield query.replace(word, synonym)
 
 
-def _candidates(db, host, words, source, agent, since, until, project, history, opening, today):
+def _candidates(db, host, words, source, agent, since, until, project, history, opening, today,
+                *, open_only=False, raw_only=False, speaker=""):
     # 搜索语法只由分词器生成，所有运行时值绑定；不在未获准集合上做 BM25。
     clauses = ["a.host=?", "NOT m.withdrawn", "(m.until_day='' OR m.until_day>=?)"]
     args = [host, today]
     if not history:
-        clauses.extend(["m.current", "(m.day='' OR m.day<=?)"])
-        args.append(today)
-    if source in ("raw", "turns"):
-        clauses.append("m.kind='raw'")
+        clauses.append(_CURRENT)
+        args.extend([today, today])
+    if open_only:
+        clauses.append("m.state='open'")
+    if speaker:
+        clauses.append("m.speaker=?")
+        args.append(speaker)
+    if raw_only or source in ("raw", "turns"):
+        clauses.append("m.kind='raw' AND a.basis<>'channel'")
     elif source in ("synthesis", "longterm"):
-        clauses.append("(m.kind IN ('summary','decision','fact') OR (m.subject<>'' AND m.state=''))")
+        clauses.append("(m.kind IN ('summary','decision','fact') OR m.choice OR m.curated='preference')")
     elif source in ("journal", "inbox"):
         clauses.append("m.kind IN ('daily','decision','fact','fix')")
     elif source == "practices":
@@ -219,19 +284,39 @@ def _candidates(db, host, words, source, agent, since, until, project, history, 
     if opening:
         clauses.append("m.context='' AND NOT m.private AND m.state NOT IN ('done','cancelled') "
                        "AND (m.state='open' OR m.kind IN ('decision','daily','fact','fix') OR m.subject<>'')")
-    if not words and not opening and not (since or until or source in ("daily", "recent", "practices")):
+    if not words and not opening and not open_only and not (
+            since or until or source in ("daily", "recent", "practices")):
         return ()
-    sql = """SELECT m.* FROM memory m JOIN access a ON a.id=m.id WHERE """ + " AND ".join(clauses)
-    return db.execute(sql + " ORDER BY m.moment DESC,m.agent,m.stream,m.position DESC,m.identity", args)
+    sql = """SELECT m.*,a.basis FROM memory m JOIN access a ON a.id=m.id WHERE """ + " AND ".join(clauses)
+    candidates = db.execute(sql + " ORDER BY m.moment DESC,m.agent,m.stream,m.position DESC,m.identity", args)
+    if history:
+        return candidates
+    return (row for row in candidates if not row["topic"] or _latest(db, row, host, today))
 
 
-def allowed(db, uid, host, today):
+def _latest(db, row, host, today):
+    """同一项目决定在可读范围内只留一个现状。未授权端的同名项目不能覆盖它。"""
+    newer = db.execute("""SELECT m.id FROM memory m JOIN access a ON m.id=a.id
+        WHERE a.host=? AND m.topic=? AND m.owner<>? AND NOT m.withdrawn AND """ + _CURRENT + """
+        AND (m.moment,m.agent,m.stream,m.position,m.identity) > (?,?,?,?,?)""",
+        (host, row["topic"], row["owner"], today, today, row["moment"], row["agent"], row["stream"],
+         row["position"], row["identity"]))
+    return not any(allowed(db, item["id"], host, today) for item in newer)
+
+
+def allowed(db, uid, host, today, *, fetch=None):
     """引用或衍生方法没有独立的授权捷径，任一依赖不可见都不返回。"""
-    return not db.execute("""WITH RECURSIVE sources(id) AS (
+    rows = db.execute("""WITH RECURSIVE sources(id) AS (
         SELECT ? UNION SELECT parent FROM related JOIN sources ON child=sources.id)
-        SELECT 1 FROM sources LEFT JOIN memory USING(id) LEFT JOIN access a
-        ON sources.id=a.id AND a.host=? WHERE a.id IS NULL OR withdrawn OR
-        (until_day<>'' AND until_day<?) LIMIT 1""", (uid, host, today)).fetchone()
+        SELECT m.*, a.host AS permit FROM sources s LEFT JOIN memory m ON s.id=m.id
+        LEFT JOIN access a ON s.id=a.id AND a.host=?""", (uid, host))
+    for item in rows:
+        if (not item["permit"] or item["withdrawn"] or
+                item["until_day"] and item["until_day"] < today):
+            return False
+        if fetch and item["id"] != uid:
+            fetch(item)
+    return True
 
 
 def select(db, host, fetch, query, *, source=None, agent=None, project=None, since=None,
@@ -241,17 +326,35 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     today = now.date().isoformat()
     history = history or bool(_HISTORY.search(query)) or source == "daily"
     raw = bool(_QUOTE.search(query))
-    if raw and source in (None, "all"):
-        source = "raw"
+    speaker = ""
+    if raw:
+        if source not in (None, "all", "raw", "turns", "daily", "recent"):
+            return []
+        if re.match(r"^(?:我关于|我在|我的|我说|我当时|我之前)", query):
+            speaker = "user"
+            query = re.sub(r"^我(?:关于|在|的|说过?)?", "", query)
+        elif re.match(r"^(?:助手|你)(?:说|的|当时|之前|关于)", query):
+            speaker = "assistant"
+            query = re.sub(r"^(?:助手|你)(?:说过?|的|关于)?", "", query)
+        if source in (None, "all"):
+            source = "raw"
     if not since and not until and not opening:
         day = re.search(r"\d{4}-\d{2}-\d{2}", query)
         if day or "昨天" in query or "今天" in query:
             since = until = day[0] if day else (now.date() - dt.timedelta(days=int("昨天" in query))).isoformat()
             query = query.replace(day[0] if day else "昨天" if "昨天" in query else "今天", "")
             history = True
+            if re.fullmatch(r"(?:请|帮我|回顾|一下|的|当天|发生了什么|有什么|做了什么|进展|日记|[？?。！! ]+)*", query):
+                query = ""
     if since and not timestamp(since)[0] or until and not timestamp(until)[0]:
         return []
     focus = _focus(query)
+    open_only = bool(_OPEN.fullmatch(focus))
+    if open_only:
+        focus = ""
+    elif raw:
+        focus = re.sub(r"(?:的?(?:原文|原话|原句|怎么说的?))+$", "", focus).strip() or focus
+    name = re.match(r"^([a-zA-Z0-9_-]{2,64}|[一-鿿]{2,12})\s*项目", focus)
     variants = list(_variants(focus)) if fuzzy else [focus]
     words = {t for q in variants for t in shadow._terms(q)}
     if len(words) > 64 or (focus and not words):
@@ -260,14 +363,16 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     # 以时刻为界时不臆测仅有日期的发言时分。跨时区筛选不能先按当地日历截掉。
     after = timestamp(since)[1] if since and len(since) > 10 else ""
     before = timestamp(until)[1] if until and len(until) > 10 else ""
-    candidates = _candidates(db, host, words, source, agent, since if not after else "", until if not before else "",
-                             project and project.casefold(), history, opening, today)
+    scope = "daily" if not words and (after or before) and source in (None, "all") else source
+    candidates = _candidates(db, host, words, scope, agent, since if not after else "", until if not before else "",
+                             project and project.casefold(), history, opening, today,
+                             open_only=open_only, raw_only=raw, speaker=speaker)
     for row in candidates:
         uid = row["id"]
         if (after or before) and (len(row["moment"]) <= 10 or
                                   after and row["moment"] < after or before and row["moment"] > before):
             continue
-        if not allowed(db, uid, host, today):
+        if not allowed(db, uid, host, today, fetch=fetch):
             continue
         if row["context"] and not (raw or source in ("raw", "turns", "daily")
                                    or triage.requested_context(row["context"], query)):
@@ -294,28 +399,40 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
         material.append((uid, record.get("title", ""), record["text"]))
         if opening and len(recents) == 2:
             break
-    if not words or sort == "newest":
-        hits = [(uid, title, next(shadow._passages(body), "")) for uid, title, body in material
-                if not words or any(q.casefold() in body.casefold() for q in variants)]
+    if not words:
+        hits = [(uid, title, next(shadow._passages(body), "")) for uid, title, body in material]
     else:
         hits = [hit for q in variants for hit in shadow._rank(q, material)]
-    results, seen = [], set()
+        if sort == "newest":
+            order = {uid: i for i, uid in enumerate(rows)}
+            hits.sort(key=lambda item: order[item[0]])
+    results, seen, groups = [], set(), set()
     # 单个数字被旧分词器过滤；它仍可能是门牌等关键区别，不能命中邻项。
     numbers = set(re.findall(r"(?<![a-zA-Z0-9])\d+(?![a-zA-Z0-9])", focus))
     attribute = re.search(r"项目的?(.{2,16}?)(?:是?多少|是?什么|在哪|如何|怎么|$)", focus)
     for uid, title, part in hits:
         content = title + "\n" + part
+        if name and name[1].casefold() not in content.casefold() and name[1].casefold() != rows[uid]["project"]:
+            continue
         if numbers and not numbers.issubset(re.findall(r"(?<![a-zA-Z0-9])\d+(?![a-zA-Z0-9])", content)):
             continue
         if attribute and attribute[1] not in ("最新决定", "决定", "进展", "情况", "状态"):
-            required = set(shadow._terms(attribute[1]))
+            detail = re.sub(r"(?:的?(?:最新|目前|现在|最后|的)?决定|现在用|选用|改用)$", "", attribute[1])
+            phrases = _variants(detail) if fuzzy else [detail]
+            required = {w for q in phrases for w in shadow._terms(q)}
             if required and not required.intersection(shadow._terms(content)):
                 continue
         if uid in seen or not part:
             continue
         seen.add(uid)
         row = rows[uid]
+        if source == "practices" and row["curated"]:
+            if row["curated"] in groups:
+                continue
+            groups.add(row["curated"])
         item = dict(text=part, agent=row["agent"], speaker=row["speaker"], kind=row["kind"])
+        if row["basis"] == "channel":
+            item["kind"] = "decision"
         item.update(provenance[uid])
         if row["stamp"]:
             item["ts"] = row["stamp"]

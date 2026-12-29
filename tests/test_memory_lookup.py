@@ -1,0 +1,129 @@
+import datetime as dt
+import json
+
+import pytest
+
+from adapters.index import Library
+from core import importer
+from test_memory_archive import write, note
+
+
+def catalog(tmp_path):
+    lib=Library.create(tmp_path, ["sender","receiver"])
+    first=note("松影项目手柄决定用榉木","1")
+    items = [first, note("松影项目封面决定用紫色","2"),
+             note("石岸项目手柄决定用红木","3")]
+    for uid in lib.ingest("sender",items)["ids"]:
+        lib.change(uid,"share",hosts=["receiver"])
+    return lib
+
+
+@pytest.mark.parametrize("query",["这次需要复核松影项目手柄", "请帮我查一下松影项目的手柄现在用什么？",
+                                  "松影项目手柄是怎么定的", "关于松影项目手柄，最新决定是什么"])
+def test_subject_followup_is_specific_across_projects(tmp_path,query):
+    lib=catalog(tmp_path)
+    hit,=lib.reader("receiver").read(query,fuzzy=True)
+    assert "榉木" in hit["text"] and hit["agent"]=="sender"
+
+
+def test_newest_respects_terms_and_selects_matching_passage(tmp_path):
+    lib=catalog(tmp_path)
+    lib.ingest("receiver",[note("帐篷扎营\n松影项目手柄测试通过","4","2026-04-11")])
+    rows = lib.reader("receiver").read("松影 手柄",sort="newest")
+    assert len(rows)==2
+    assert rows[0]["text"]=="松影项目手柄测试通过" and "榉木" in rows[1]["text"]
+
+
+def test_lexical_variant_narrows_project_property(tmp_path):
+    lib=catalog(tmp_path)
+    lib.ingest("sender",[note("松影项目发布定为周六","5")])
+    r=lib.reader("sender")
+    assert not r.read("松影项目上线",fuzzy=False)
+    match,=r.read("松影项目上线",fuzzy=True)
+    assert "发布" in match["text"]
+    assert not r.read("远原项目的手柄呢",fuzzy=True)
+    assert not r.read("松影项目的邮编",fuzzy=True)
+
+
+def test_raw_preserves_user_content_excludes_tools(tmp_path):
+    lib=Library.create(tmp_path/"local",["codex"])
+    text="供参考的长代码\n" + chr(96)*3 + "\n" + "折线图\n"*13 + chr(96)*3 + "\n结束。"
+    file = write(tmp_path/"export.jsonl",[dict(type="response_item",payload=dict(type="message",role="user",
+             content=[dict(type="input_text",text=text),dict(type="tool_result",text="工具噪音")]))])
+    assert importer.import_agent_sessions("codex",file,lib)["messages_added"]==1
+    hit,=lib.reader("codex").read("长代码",source="raw",sid="s")
+    item=lib.reader("codex").resolve("s",hit["ref"])
+    assert item["text"]==text
+
+
+def test_date_only_query_and_time_range_without_keywords(tmp_path):
+    lib=catalog(tmp_path)
+    r=lib.reader("receiver")
+    assert len(r.read("回顾一下2026-04-08发生了什么？"))==3
+    assert len(r.read("",since="2026-04-08T02:00:00Z",until="2026-04-08T03:00:00Z"))==3
+    assert not r.read("回顾一下2026-04-09发生了什么？")
+
+
+def test_query_cannot_answer_itself_or_reclassify_proposal(tmp_path):
+    lib=catalog(tmp_path)
+    lib.ingest("receiver",[dict(note("这次需要复核松影项目手柄","1"),speaker="user",kind="raw"),
+                           dict(note("建议松影项目手柄换成松木","2"),speaker="user",kind="raw")])
+    r=lib.reader("receiver")
+    assert "榉木" in r.read("这次需要复核松影项目手柄",fuzzy=True)[0]["text"]
+    assert not r.read("松木")
+
+
+def test_next_dated_update_does_not_hide_the_current_fact_or_reopen_withdrawn_state(tmp_path):
+    import datetime as dt
+    lib = Library.create(tmp_path / "local", ["primary", "observer"])
+    now = dt.datetime.now().astimezone()
+    then = now + dt.timedelta(days=3)
+    ids = lib.ingest("primary", [note("林海项目护栏决定用竹子", "old", now.isoformat()),
+                                 note("林海项目护栏改用石材", "new", then.isoformat())])["ids"]
+    for uid in ids:
+        lib.change(uid, "share", hosts=["observer"])
+    for host in ("primary", "observer"):
+        assert [i["text"] for i in lib.reader(host).read("护栏", now=now)] == ["林海项目护栏决定用竹子"]
+        assert [i["text"] for i in lib.reader(host).read("护栏", now=then)] == ["林海项目护栏改用石材"]
+    assert "竹子" in (lib.root / "LongTerm.md").read_text()
+    lib.change(ids[1], "withdraw")
+    assert not lib.reader("primary").read("护栏", now=then)
+
+
+@pytest.mark.parametrize("query", ["还有哪些待办？", "还有什么没做完", "未结事项", "待办清单", "没完成的任务"])
+def test_open_intent_retrieves_old_tasks_without_mistaking_a_plan_for_completion(tmp_path, query):
+    lib = Library.create(tmp_path / "local", ["a", "b"])
+    lib.ingest("a", [note("下周要清点底片", "open", "2020-01-01"),
+                     note("待办：核对瓷器", "old", "2020-01-02"),
+                     note("已完成：核对瓷器", "done", "2020-01-03"),
+                     note("已取消：整理书架", "closed", "2020-01-04"),
+                     note("待办清单不包含这条说明", "unrelated", "2020-01-04")])
+    lib.ingest("b", [note("待办：整理画册", "b", "2020-01-01")])
+    hit, = lib.reader("a").read(query, fuzzy=True)
+    assert hit["state"] == "open" and "底片" in hit["text"]
+    assert not lib.reader("a").deliver("today")
+
+
+def test_corrected_raw_and_unrelated_evidence_cannot_act_as_verbatim_quote(tmp_path):
+    lib = Library.create(tmp_path / "local", ["a", "b"])
+    uid, = lib.ingest("a", [dict(note("云帆项目题签决定用黑墨", "1"), kind="raw", speaker="user")])["ids"]
+    lib.change(uid, "correct", text="云帆项目题签决定用朱砂")
+    r = lib.reader("a")
+    assert r.read("题签")[0]["speaker"] == "summary"
+    assert not r.read("题签的原话", source="longterm")
+    assert not r.read("题签的原话", source="daily")
+    assert not r.read("题签", source="raw", history=True)
+
+
+def test_provenance_explicit_quote_filter_and_latest_question(tmp_path):
+    lib = Library.create(tmp_path / "local", ["a", "b"])
+    records = [dict(note(text, str(i)), kind="raw", speaker=who) for i, (who, text) in enumerate([
+        ("user", "山城项目样章决定用楷书"), ("assistant", "山城项目样章我会照办"),
+        ("user", "山城项目印章决定用篆书")])]
+    lib.ingest("a", records)
+    r = lib.reader("a")
+    one, = r.read("山城项目的样章最新决定是什么？", fuzzy=True)
+    assert "楷书" in one["text"] and one["speaker"] == "user"
+    item, = r.read("我关于山城项目样章的原话是什么？", fuzzy=True)
+    assert "楷书" in item["text"] and item["speaker"] == "user"
+    assert not r.read("山城项目的包装最新决定是什么？", fuzzy=True)

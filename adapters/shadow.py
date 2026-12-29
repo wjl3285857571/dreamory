@@ -85,7 +85,7 @@ def hook_response(host, event, text):
     """Serialize the same fields that the offline budget accounts for."""
     if not text:
         return {}
-    if host == "codex":
+    if host in ("codex", "claude"):
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     if host == "antigravity":
         return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}

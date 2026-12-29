@@ -209,10 +209,11 @@ def upgrade(lib, directory):
         if state["mode"] != "candidate" or state["generation"] != directory.name:
             raise ValueError("expected the active candidate")
         readgate._source_current(state)
-        readgate._current(directory)
+        root, ancestors = readgate._current(directory)
         view = shadow.VerifiedView(directory)
         doc = shadow.verify(directory)
-        selected = lib._head()["hosts"]
+        with lib.lock():
+            selected = lib._head()["hosts"]
         host = state["host"]
         for key, row in view.entries():
             if row["scope"] in ("blocked", "superseded"):
@@ -241,7 +242,11 @@ def upgrade(lib, directory):
             result["approved"] += int(active)
         for origin, files in doc["sources"].items():
             home = directory / "archive" / origin
+            for key in files:
+                if key.startswith("dreaming/history/"):
+                    result["gaps"] += len(json.loads(_read(home, key))["unpaired"])
             for key, agent, row, i in _archive_messages(home, files):
+                location = ("history/" if "lines" in row else "") + str(i)
                 for role in ("user", "assistant"):
                     text = row.get(role)
                     if not isinstance(text, str) or not text.strip():
@@ -249,7 +254,7 @@ def upgrade(lib, directory):
                     grouped[""].append(dict(kind="raw", agent=agent, speaker=role, text=text,
                         ts=row.get(role + "_ts", row.get("ts")) or "", order=i, historical=True,
                         session=row.get("session_id") or row.get("sid") or Path(key).stem,
-                        locator=f"{origin}/{key}/{i}", source=key))
+                        locator=f"{origin}/{key}/{location}", source=key))
                     result["messages"] += 1
             for key, agent, row, i in _archive_notes(home, files):
                 grouped[""].append(dict(kind=row["type"], text=row["text"], ts=row.get("ts", ""),
@@ -257,6 +262,22 @@ def upgrade(lib, directory):
                     agent=agent, order=i, historical=True))
                 result["notes"] += 1
         readgate._source_current(state)
-        for owner in sorted(grouped):
-            result["added"] += lib.ingest(owner, grouped[owner])["added"]
+        from .memory import _record
+        records = [_record(owner, dict(item, legacy=root)) for owner, batch in grouped.items()
+                   for item in batch]
+        incoming = {r["identity"] for r in records}
+        with lib.view(write=True) as (head, db):
+            if selected != head["hosts"]:
+                raise ValueError("host selection changed during upgrade")
+            prior = db.execute("SELECT generation FROM migrated WHERE root=?", (root,)).fetchone()
+            if prior and prior[0] not in ancestors:
+                raise ValueError("legacy rollback or divergent generation")
+            outdated = [dict(id=r["id"], before=r["digest"], action="withdraw")
+                        for r in db.execute("SELECT * FROM memory WHERE legacy=? AND NOT withdrawn", (root,))
+                        if r["identity"] not in incoming]
+            event = {}
+            if not prior or prior[0] != directory.name or outdated:
+                event = dict(migration=[root, directory.name], changes=outdated)
+            result["retracted"] = len(outdated)
+            result["added"] = lib._ingest(head, db, records, event=event)["added"]
     return result

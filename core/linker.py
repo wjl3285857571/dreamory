@@ -115,9 +115,8 @@ def save_manifest(home: Path | str, data: dict[str, Any]) -> Path:
     out = dict(data)
     out["schema_version"] = MANIFEST_SCHEMA_VERSION
     out["updated_at"] = _now_iso()
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    from .memory import atomic
+    atomic(path, (json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode())
     return path
 
 

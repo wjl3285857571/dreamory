@@ -489,3 +489,27 @@ def revoke_method(home: Path | str, method_id: str, *, reason: str = "") -> dict
     record = _append_event(base, {"type": "revoked", "method_id": method_id,
                                   "reason": str(reason or "").strip()})
     return {"ok": True, "method_id": method_id, "status": STATUS_REVOKED, "event": record}
+
+
+def practice_group(home, owner, text, *, create=False):
+    """同一规则配多份证据。卡面只作索引，具体做法始终按当前权限从依据读取。"""
+    rule = re.split(r"(?:[。；\n]\s*)?(?:验证|依据|复现|证据)[:：]", text, maxsplit=1)[0]
+    rule = " ".join(rule.split()).strip("。 .").casefold()
+    if not rule:
+        return "", False
+    digest = hashlib.sha256((owner + "\n" + rule).encode()).hexdigest()[:24]
+    mid = "M-practice-" + digest
+    if not create:
+        return mid, False
+    # 与已存在的方法逐字核对，不因项目或标签相同而合并。
+    for card in list_methods(home):
+        if card["id"] == mid or card["title"].strip("。 .").casefold() == rule:
+            return card["id"], False
+    base = Path(home)
+    if any(p.is_symlink() for p in (evolution_dir(base), methods_dir(base), ledger_path(base))):
+        raise ValueError("linked method storage")
+    result = record_method(base, mid, "受保护的方法依据 " + digest[:8], agent=owner, risk=RISK_HIGH,
+                           body="通过受保护的 Practices 检索回看仍有效的依据。试用不计作独立成功。")
+    if not result["ok"]:
+        raise ValueError("method not recorded")
+    return mid, True

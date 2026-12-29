@@ -153,6 +153,7 @@ def _current(directory):
         parent = doc.get("parent")
     if parent or seen != {p.name for p in directory.parent.iterdir() if not p.name.startswith(".")}:
         raise ValueError("incomplete or divergent history")
+    return path.name, seen
 
 
 REVIEWS = "dreams/reviews.jsonl"
@@ -481,9 +482,19 @@ class LibraryReader:
     """由本地启动器绑定的 v2 读取者。每一次查询和最终发出都重新核对最新授权。"""
 
     def __init__(self, library, host):
+        import threading
         self.library = library
         self.host = host
-        self._receipt = None
+        self._request = threading.local()
+
+    @property
+    def _receipt(self):
+        return getattr(self._request, "receipt", None)
+
+    @_receipt.setter
+    def _receipt(self, receipt):
+        self._request.receipt = receipt
+        self._request.delivery = None
 
     def _session_file(self, sid, suffix):
         if not isinstance(sid, str) or not sid.strip():
@@ -543,27 +554,43 @@ class LibraryReader:
                 generation, refs = json.loads(_regular(self._session_file(sid, ".refs")))
                 uid = refs[ref]
                 if generation != state["generation"] or not catalog.allowed(
-                        db, uid, self.host, dt.date.today().isoformat()):
+                        db, uid, self.host, dt.date.today().isoformat(), fetch=self.library.fetch):
                     return {}
                 row = db.execute("SELECT * FROM memory WHERE id=?", (uid,)).fetchone()
                 record = self.library.fetch(row)
                 self._receipt = generation, [uid]
-                return {k: record[k] for k in ("text", "agent", "speaker", "ts", "kind", "relay",
-                                              "experienced_by", "reported_by") if record.get(k)}
+                if db.execute("SELECT basis FROM access WHERE host=? AND id=?", (self.host, uid)).fetchone()[0] == "channel":
+                    record["kind"] = "decision"
+                value = {k: record[k] for k in ("text", "agent", "speaker", "ts", "kind", "relay",
+                                                 "experienced_by", "reported_by", "event_at") if record.get(k)}
+                if row["context"]:
+                    value["context_only"] = row["context"]
+                    value.pop("experienced_by", None)
+                if len(value["text"].encode()) > 3072:
+                    value["text"] = value["text"].encode()[:3072].decode("utf-8", "ignore")
+                    value["truncated"] = True
+                return value
         except FAILURES:
             return {}
 
-    def deliver(self, sid, query="", *, wrap=None, limit=512):
-        """开场最多一个待办和一条动态。会话去重，正文始终封装为不可信数据。"""
-        from .memory import FAILURES, atomic
+    def deliver(self, sid, query="", *, wrap=None, limit=512, defer=False, include_brief=False):
+        """返回限长背景或到点晨报。通过 stdio 发送时，成功输出后才记作已递送。"""
+        from . import briefing, catalog
         self._receipt = None
         try:
             with self.library.view() as (state, db):
+                self._check(state)
                 path = self._session_file(sid, ".seen")
-                rows = self._query(state, db, query, None, 16384, opening=not query.strip(), fuzzy=True)
+                now = briefing._now_dt()
+                day = briefing.due(self.library, self.host, now) if include_brief or not query.strip() else ""
+                pairs = briefing.morning_rows(self.library, db, self.host, now) if day else []
+                if not pairs:
+                    day = ""
+                    pairs = catalog.select(db, self.host, self.library.fetch, query,
+                                           opening=not query.strip(), fuzzy=True, now=now)
                 seen = set(json.loads(_regular(path))) if os.path.lexists(path) else set()
-                selected, result = [], ""
-                for item in rows:
+                selected, ids, digests, result = [], [], [], ""
+                for uid, item in pairs:
                     digest = shadow._hash(shadow._json(item))
                     if digest in seen:
                         continue
@@ -572,29 +599,66 @@ class LibraryReader:
                     if len((wrap(value) if wrap else value).encode()) <= limit:
                         result = value
                         selected.append(item)
-                        seen.add(digest)
+                        ids.append(uid)
+                        digests.append(digest)
+                self._receipt = state["generation"], ids
                 if result:
-                    atomic(path, shadow._json(sorted(seen)))
+                    self._request.delivery = path, digests, day
+                    if not defer:
+                        self._ack(seen)
                 return result
         except FAILURES:
             return ""
 
+    def _ack(self, seen):
+        from .memory import atomic
+        path, digests, day = self._request.delivery
+        if day:
+            atomic(self.library.gate / "morning.json", shadow._json(dict(day=day, host=self.host)))
+        atomic(path, shadow._json(sorted(seen.union(digests))))
+        self._request.delivery = None
+
     def emit(self, output, *, sid=None):
-        import datetime as dt
-        from . import catalog
-        from .memory import FAILURES
+        from . import briefing, catalog
+        sent = False
         try:
             with self.library.view() as (state, db):
                 self._check(state)
+                now = briefing._now_dt()
                 if self._receipt is not None:
                     generation, selected = self._receipt
                     if generation != state["generation"]:
                         return False
                     for uid in selected:
-                        if not catalog.allowed(db, uid, self.host, dt.date.today().isoformat()):
+                        if not catalog.allowed(db, uid, self.host, now.date().isoformat(), fetch=self.library.fetch):
                             return False
                         self.library.fetch(db.execute("SELECT * FROM memory WHERE id=?", (uid,)).fetchone())
+                pending = getattr(self._request, "delivery", None)
+                if pending:
+                    path, keys, day = pending
+                    seen = set(json.loads(_regular(path))) if os.path.lexists(path) else set()
+                    if seen.intersection(keys) or day and day != briefing.due(self.library, self.host, now):
+                        return False
                 output()
+                sent = True
+                if pending:
+                    self._ack(seen)
                 return True
         except FAILURES:
-            return False
+            # 已写出的 JSON-RPC 响应不能再向同一请求发送第二份错误。
+            return sent
+
+    def review(self, sid, ref, action, text=None):
+        """宿主只可更正或撤回本端最近一次检索中的条目，无跨端授权操作。"""
+        from .memory import FAILURES
+        try:
+            generation, refs = json.loads(_regular(self._session_file(sid, ".refs")))
+            if action == "read":
+                item = self.resolve(sid, ref)
+                return dict(ok=bool(item), result=item)
+            if not self.host:
+                raise ValueError("unbound session")
+            self.library.change(refs[ref], action, actor=self.host, generation=generation, text=text)
+            return dict(ok=True)
+        except FAILURES:
+            return dict(ok=False, error="reference unavailable")

@@ -1,5 +1,7 @@
 # dreaming MCP 适配层
 
+> v0.4.8 统一库优先使用 `dreamory setup`。固定 `--memory-host` 的 MCP 只提供授权查询、记事、按需递送与本会话短引用订正。仅当 MCP 是唯一采集入口时提供整轮保存。用户可以撤回自己记录的条目，宿主无法通过工具调用授予跨端权限。下文描述旧式独立适配器。
+
 把 `core/` 的五个核心能力暴露为标准 MCP 工具与资源，可在 Claude Code / Codex /
 Gemini CLI / Cursor 等任意 MCP 客户端里用一条命令拉起。本适配层是**薄壳**：只做
 MCP 协议（stdio JSON-RPC 2.0）翻译，业务逻辑全部委托 `core.*`，零外部依赖

@@ -335,3 +335,57 @@ def prepare_briefing_with_catchup(
         "catchup_status": catchup_status,
         "catchup_note": catchup_note,
     }
+
+
+def plan(library):
+    """统一库的时间是本机墙钟时间。备份还原不擅自启动原机器的递送计划。"""
+    from .readgate import _regular
+    path = library.gate / "plan.json"
+    if not os.path.lexists(path):
+        return dict(dream="", brief="", receiver="")
+    return json.loads(_regular(path))
+
+
+def last_brief(library):
+    from .readgate import _regular
+    path = library.gate / "morning.json"
+    return json.loads(_regular(path)) if os.path.lexists(path) else {}
+
+
+def due(library, host, now):
+    options = plan(library)
+    if (options["brief"] and options["receiver"] == host and now.strftime("%H:%M") >= options["brief"]
+            and last_brief(library).get("day", "") < now.date().isoformat()):
+        return now.date().isoformat()
+    return ""
+
+
+def morning_rows(library, db, host, now):
+    """即时从当前授权集合取昨天进展、今天接续、遗留事项。无素材不生成空问候。"""
+    from . import catalog, shadow
+    today = now.date().isoformat()
+    yesterday = dream._prev_date(today)
+    selected = {}
+    since = (now.date() - datetime.timedelta(days=6)).isoformat()
+    for row in catalog._candidates(db, host, (), "all", None, since, today, None, False, True, today):
+        if row["private"] or row["context"] or not row["day"] or row["state"] in ("done", "cancelled"):
+            continue
+        if row["state"] == "open":
+            # 过期提醒仍可搜索，晨报不持续催促。
+            if (now.date() - datetime.date.fromisoformat(row["day"])).days >= 7:
+                continue
+            label = "今天接续" if row["day"] >= yesterday else "未结"
+        elif row["day"] == yesterday and (row["kind"] in ("daily", "decision", "fix", "fact")
+                                           or row["choice"]):
+            label = "昨日进展"
+        else:
+            continue
+        if label in selected or not catalog.allowed(db, row["id"], host, today, fetch=library.fetch):
+            continue
+        part = next(shadow._passages(library.fetch(row)["text"]), "")
+        if part:
+            selected[label] = (row["id"], dict(section=label, text=part, agent=row["agent"],
+                                                speaker=row["speaker"]))
+        if len(selected) == 3:
+            break
+    return [selected[key] for key in ("昨日进展", "今天接续", "未结") if key in selected]

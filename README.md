@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/python-3.9%2B-blue.svg" alt="Python 3.9+" />
     <img src="https://github.com/wjl3285857571/dreamory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
-    <img src="https://img.shields.io/badge/version-0.4.7-orange.svg" alt="Version: 0.4.7" />
+    <img src="https://img.shields.io/badge/version-0.4.8-orange.svg" alt="Version: 0.4.8" />
   </p>
   <p><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
 </div>
@@ -29,6 +29,48 @@
 3. **不自动删除记忆**——强度衰减只影响排序与提名：一条记忆久未被用，最多被提名降权、打上标记；真要删除，必须过关卡、由使用者裁决。被钉住（pinned）的红线条目更受硬保护，降权与删除提名会被关卡直接拒绝。
 4. **只列不裁**——每晚的梦顺带做一次对账：把宿主自维护的记忆文件与综合稿逐条比对，重复与冲突只列成清单报告呈使用者裁决，绝不动对方文件一个字。
 5. **能力降级如实写**——三档适配层的能力差逐项写在文档里，缺什么写什么；这份「如实」本身也被测试当作契约在验。
+
+## v0.4.8 统一库快速开始
+
+想在一个助手里定方案，再换到另一个助手接着做？在干净的 Python 3.9+ 环境安装本地源码，确认 Python 自带的 SQLite 支持 FTS5。运行时只用标准库。旧安装保持原状，试用请选独立数据目录，并检查同一宿主有无旧采集命令。
+
+```bash
+python -m pip install .
+export DREAMORY_HOME="$HOME/.dreamory-local"
+dreamory discover
+dreamory setup codex claude
+dreamory doctor --hosts --runtime
+```
+
+`discover` 仅读安装、配置和本机可见的时间冲突。`setup` 后重启所选宿主，根据输出的 `guidance` 核对钩子和 MCP。`config_only` 表示仅配置，`partial` 表示收到部分调用，`ports_observed` 表示所需入口都被调用过。可用一条虚构的决定做端到端核对。安装、信任、实际发出和对话中采用是四件事。
+
+| 接入 | 采集与接续 | 需要核对 |
+|---|---|---|
+| Codex、Claude Code、Antigravity | Hooks 保存结束时的发言，按开场和当前问题递送，MCP 支持主动查询和记事 | 在宿主检查 Hooks 与 MCP，Codex 需在 `/hooks` 核对并信任。未授权时自动路径不可用 |
+| Hermes | `dreamory setup hermes` 保留内置记忆，用 MCP 补充。可用 `--export hermes=FILE.jsonl` 导入指定的会话导出 | 仅 MCP 时需要主动调用。`--native hermes` 限已经加载本提供方的独立实例 |
+| 其他宿主或转发器 | `dreamory setup editor --log editor=DIR --actor editor=codex` 导入授权 JSONL | 仅日志在下次同步时更新。无匹配接口时只提供手动接入，转发器保留独立权限 |
+
+### 先试一次接续
+
+默认各端只读自己的授权范围。要让 Claude Code 收到 Codex 之后明确的项目决定，在本地执行 `dreamory setup codex --share-decisions codex=claude`。在 Codex 说“白鹭项目封面决定用靛蓝”，结束本轮，再到 Claude Code 问“白鹭项目封面用什么”。下一轮改为“白鹭项目封面改用青绿”，问现状和当时的决定应能区分，并带发言者和采集来源。
+
+- 该选项只适用于新写入的简短非私人项目决定。历史、无法确认时间的转录、回复、夹杂隐私的内容不自动转发。接收端可以看到决定句。规则无法理解任意自然语言的隐含私密信息，敏感场景请保持默认隔离，只对明确核准的条目单独授权。
+- `dreamory setup codex --share-decisions codex=` 收回此通道授权。单条人工授权独立管理。订正、撤回后，旧引用失效。已交付给宿主的聊天上下文由该宿主管理。
+- 需要补历史时加 `--history codex`。新消息先接通，历史按最近修改分批补录。`dreamory sync` 续跑并显示缺口，`doctor --hosts --runtime` 可查上次进度。原始转录、索引、Markdown、独立快照都含本地私有数据，不要提交或直接挂给助手。宿主绑定约束 Dreamory 的接口，同一系统账户的任意文件读取需要另行隔离。
+
+### 夜间整理和回退
+
+```bash
+dreamory setup codex --dream-at 03:25 --brief-at 08:10 --receive codex
+dreamory sync --review-host codex
+dreamory memory status
+dreamory search "白鹭项目封面" --memory-host codex --fuzzy
+dreamory unlink --all
+```
+
+两个时间都可独立设为 `off`。推荐时间默认不启用。维护进程随受保护的 MCP 运行，按本机时间在下次唤醒补跑。没有常驻 MCP 时需运行 `dreamory sync`。晨报在所选端到点后下一次支持的递送中出现，无变化时静默。`unlink` 只移除归属明确的接入项，保留记忆和第三方配置。
+
+`sync --review-host` 只估算。可选模型复核需要另行明确指定可信本地程序和预算。安装不会调用模型或发布 Skill。迁移旧库、保管校验值、重建和独立恢复见 [统一库 API](docs/CORE_API.md)。原有单宿主版本和旧 CLI 继续可用，请勿把两种采集方式接到同一宿主。
 
 ## 分层迁移预演（v0.4.7）
 
@@ -221,7 +263,9 @@ dreamory shadow-audit "$GEN" --entry "$ID" --action route --target topics/projec
 - 交互确认不能辨认同一账号背后的不同操作者。不要把文件、参数、记录、模拟的宿主名称或确认摘要当作独立身份凭证。
   记录仍是私人材料，不应上传公共仓库。方法账本晋升与本流程无关。
 
-## 快速开始
+## 旧式独立适配器快速开始
+
+下列命令用于仍在使用旧式存储的安装。统一库请使用上面的 `setup` 流程。
 
 安装本次 GitHub 发布的指定版本可运行 `pip install "git+https://github.com/wjl3285857571/dreamory.git@v0.4.7"`。安装不会自动迁移数据或开启受保护读取。下方为通用安装示例。
 

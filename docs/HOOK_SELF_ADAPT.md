@@ -1,5 +1,13 @@
 # Agent Hook 自适配指南（宿主无关）
 
+## v0.4.8 受保护接入
+
+`dreamory setup HOST` 生成含绝对路径和固定宿主的命令。支持的样本为 Codex、Claude Code 和 Antigravity。通过各自的开场、提问、结束事件接入，收件前检查授权目录和会话。仅在核对并信任配置后测试，`dreamory doctor --hosts --runtime` 会区分写入配置和真正收到事件。首次结束只取当前轮，以后从确认过的位置续写。需要历史时显式加 `--history HOST`。
+
+没有标准 Hook 的宿主可选 `--log HOST=DIR` 或封装现有 `core.inbox`，参阅 [采集协议](COLLECTOR_API.md)。同一对话只配一个采集来源。统一库会拒绝未绑定的旧式全文递送和通用写入。以下桥接指南适用于旧式独立部署。
+
+## 旧式桥接
+
 不同 Agent 的生命周期 Hook 协议目前没有行业统一标准（配置文件路径、stdin 字段名、stdout 包装格式、transcript 格式各不相同）。
 
 `dreamory` 不去穷举适配每一个新出现的宿主，而是提供**两个宿主无关的标准 CLI 原语**：

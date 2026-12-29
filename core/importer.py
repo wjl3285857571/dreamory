@@ -32,16 +32,21 @@ def _now_iso() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def _extract_text_from_content(content: Any) -> str:
+def _extract_text_from_content(content: Any, *, preserve=False) -> str:
     """Extract plain natural-language text from string or structured content blocks,
     skipping tool_use / tool_result / function_call payloads."""
+    def clean(value):
+        if preserve:
+            return value if value.strip() else ""
+        return strip_tool_noise(value).strip()
+
     if isinstance(content, str):
-        return strip_tool_noise(content).strip()
+        return clean(content)
     if isinstance(content, list):
         parts: list[str] = []
         for block in content:
             if isinstance(block, str):
-                cleaned = strip_tool_noise(block).strip()
+                cleaned = clean(block)
                 if cleaned:
                     parts.append(cleaned)
             elif isinstance(block, dict):
@@ -50,17 +55,19 @@ def _extract_text_from_content(content: Any) -> str:
                     continue
                 txt = block.get("text") or block.get("input_text") or block.get("output_text")
                 if isinstance(txt, str):
-                    cleaned = strip_tool_noise(txt).strip()
+                    cleaned = clean(txt)
                     if cleaned:
                         parts.append(cleaned)
-        return "\n".join(parts).strip()
+        return "\n".join(parts)
     return ""
 
 
-def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict[str, Any]]:
+def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None, cursor=None, preserve=True) -> list[dict[str, Any]]:
     """保留旧的问答对接口，逐条发言的来源、行号、原时区单独保存。"""
     turns, pending = [], []
     sid, cwd = path.stem, ""
+    if agent == "antigravity" and path.name in ("transcript.jsonl", "transcript_full.jsonl"):
+        sid = next((d.name for d in path.parents if d.parent.name == "brain"), sid)
 
     def flush():
         if pending:
@@ -74,8 +81,47 @@ def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict
         if diagnostics is not None:
             diagnostics[reason] = diagnostics.get(reason, 0) + 1
 
+    def exported_session(obj):
+        nonlocal sid
+        flush()
+        origin = obj.get("id") or obj.get("session_id")
+        if not origin or not isinstance(obj["messages"], list):
+            gap("unsupported")
+            return
+        sid = str(origin)
+        for i, item in enumerate(obj["messages"], 1):
+            if not isinstance(item, dict):
+                gap("unsupported")
+                continue
+            role = item.get("role")
+            if role not in ("user", "assistant"):
+                if role not in ("system", "tool", "developer", "function"):
+                    gap("unsupported")
+                continue
+            text = _extract_text_from_content(item.get("content"), preserve=preserve)
+            if not text:
+                continue
+            ts = item.get("timestamp") or ""
+            if type(ts) in (int, float):
+                try:
+                    ts = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat()
+                except (ValueError, OverflowError, OSError):
+                    ts = ""
+                    gap("invalid_time")
+            if role == "user":
+                flush()
+            pending.append(dict(role=role, text=text, ts=str(ts), line=i, id=str(item.get("id") or "")))
+            if role == "assistant":
+                flush()
+        flush()
+
     with path.open("rb") as stream:
-        for line, raw in enumerate(stream, 1):
+        offset, line = 0, 0
+        if cursor:
+            offset, line, sid = cursor["offset"], cursor["line"], cursor["sid"]
+            stream.seek(offset)
+        for line, raw in enumerate(stream, line + 1):
+            offset += len(raw)
             if not raw.strip():
                 continue
             try:
@@ -85,6 +131,9 @@ def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict
                 continue
             if not isinstance(obj, dict):
                 gap("unsupported")
+                continue
+            if agent == "hermes" and "messages" in obj:
+                exported_session(obj)
                 continue
             payload = obj.get("payload")
             message = obj.get("message")
@@ -102,7 +151,7 @@ def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict
             if obj.get("type") == "turn":
                 flush()
                 for role in ("user", "assistant"):
-                    text = _extract_text_from_content(obj.get(role))
+                    text = _extract_text_from_content(obj.get(role), preserve=preserve)
                     if text:
                         pending.append(dict(role=role, text=text, line=line, id=original,
                                             ts=str(obj.get(role + "_ts", ts) or "")))
@@ -110,15 +159,24 @@ def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict
                 continue
             if obj.get("type") == "response_item" and message.get("type") != "message":
                 continue
+            if agent == "antigravity" and obj.get("type") in ("USER_INPUT", "PLANNER_RESPONSE"):
+                content = str(obj.get("content") or "")
+                if obj["type"] == "USER_INPUT":
+                    inputs = re.findall(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.S)
+                    message = dict(role="user", content="\n\n".join(inputs) if inputs else content)
+                else:
+                    message = dict(role="assistant", content=content)
             role = str(message.get("role") or obj.get("type") or "").lower()
             if role not in ("user", "assistant"):
-                if not obj.get("type") and not role:
+                if (not obj.get("type") and not role or
+                        agent not in ("codex", "claude", "antigravity", "hermes") and
+                        role not in ("system", "developer", "tool", "function", "session_meta", "session_end")):
                     gap("unsupported")
                 continue
             if agent == "codex" and role == "assistant" and message.get(
                     "phase", obj.get("phase")) not in (None, "final_answer"):
                 continue
-            text = _extract_text_from_content(message.get("content"))
+            text = _extract_text_from_content(message.get("content"), preserve=preserve)
             if not text or (agent == "codex" and (
                     (text.startswith("# AGENTS.md instructions") and "<INSTRUCTIONS>" in text)
                     or re.fullmatch(r"<(environment_context|turn_aborted)>.*</\1>", text, re.S))):
@@ -129,6 +187,8 @@ def _parse_jsonl_turns(path: Path, agent: str, *, diagnostics=None) -> list[dict
             if role == "assistant":
                 flush()
     flush()
+    if cursor is not None:
+        cursor.update(offset=offset, line=line, sid=sid)
     return turns
 
 
@@ -172,6 +232,27 @@ def _existing_hashes(target_file: Path) -> tuple[set[str], int]:
     return hashes, max_turn
 
 
+def session_files(host, source, gaps):
+    """已选转录与导出共用的路径检查和变动指纹。"""
+    root = Path(source).absolute()
+    if not source or not root.exists() or root.resolve() != root:
+        gaps["missing_source"] = 1
+        return
+    paths = [root] if root.is_file() else root.rglob("*.jsonl")
+    for file in paths:
+        if host == "antigravity" and file.name == "transcript.jsonl" and file.with_name(
+                "transcript_full.jsonl").is_file():
+            continue
+        try:
+            stat = file.stat()
+            if file.resolve() != file or not file.is_file() or stat.st_nlink != 1:
+                raise ValueError("unsafe file")
+            stamp = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+            yield file, stamp
+        except (OSError, ValueError):
+            gaps["unsafe"] = gaps.get("unsafe", 0) + 1
+
+
 def import_agent_sessions(
     agent: str,
     source_dir: Path | str,
@@ -184,8 +265,9 @@ def import_agent_sessions(
     managed = isinstance(home, Archive)
     if managed:
         try:
-            if agent_id != agent or agent_id not in home._head()["hosts"]:
+            if agent_id != agent:
                 return dict(ok=False, error="source not selected")
+            profile = home.profile(agent_id)
         except (KeyError, OSError, ValueError, TypeError):
             return dict(ok=False, error="source unavailable")
     src = Path(source_dir).expanduser()
@@ -194,8 +276,6 @@ def import_agent_sessions(
 
     if src.is_symlink() or not (src.is_dir() or src.is_file()):
         return dict(ok=False, error="unsafe source")
-    files = [src] if src.is_file() else sorted(src.rglob("*.jsonl"),
-                                               key=lambda p: (-p.stat().st_mtime_ns, str(p)))
     lib = home if managed else None
     home = lib.home if managed else Path(home)
     out_dir = home / "raw" / agent_id
@@ -203,18 +283,18 @@ def import_agent_sessions(
         return dict(ok=False, error="managed archive requires its bound index")
     counts = dict(files_scanned=0, turns_imported=0, turns_skipped=0, messages_added=0)
     gaps = {}
-    for path in files:
-        if path.is_symlink() or not path.is_file() or path.resolve() != path.absolute():
-            gaps["unsafe"] = gaps.get("unsafe", 0) + 1
-            continue
+    files = sorted(session_files(agent_id, src, gaps), key=lambda pair: (-pair[1][3], str(pair[0])))
+    for path, stamp in files:
         counts["files_scanned"] += 1
         try:
-            parsed = _parse_jsonl_turns(path, agent_id, diagnostics=gaps)
+            parsed = _parse_jsonl_turns(path, agent_id, diagnostics=gaps, preserve=managed)
             if not parsed:
                 gaps["no_messages"] = gaps.get("no_messages", 0) + 1
                 continue
             if managed:
-                result = lib.ingest(agent_id, messages(parsed, source=path.name), dry_run=dry_run)
+                if (path, stamp) not in session_files(agent_id, path, {}):
+                    raise ValueError("source changed")
+                result = lib.ingest(agent_id, messages(parsed, source=path.name), dry_run=dry_run, profile=profile)
                 counts["messages_added"] += result["added"]
                 start = 0
                 for turn in parsed:

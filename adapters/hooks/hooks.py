@@ -24,8 +24,9 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from adapters import readgate
-from core import config, delivery, journal, locking, storage, strength
+from adapters import health, readgate
+from core import config, delivery, importer, inbox, journal, locking, storage, strength
+from core.readgate import FAILURES, LibraryReader
 
 EVENT_SESSION_START = "SessionStart"
 EVENT_STOP = "Stop"
@@ -54,6 +55,8 @@ def session_start(hook_input: dict[str, Any], home: Path | str, *, reader=None) 
     sid = str(hook_input.get("session_id") or "")
     if reader is not None:
         return delivery.assemble_delivery(home, sid, {}, reader=reader)
+    if config.managed(home):
+        return ""
     cfg, err = config.load_config(home)
     if err:
         cfg = {}
@@ -179,6 +182,8 @@ def stop(hook_input: dict[str, Any], home: Path | str) -> None:
     """结束捕获：把本会话新增轮次落盘 + 写机械 ``session_end``（幂等）。"""
     home = Path(home)
     sid = str(hook_input.get("session_id") or "")
+    if config.managed(home):
+        return
     turns: list[tuple[str, str]] = []
     tpath = _resolve_transcript_path(hook_input)
     if tpath is not None:
@@ -235,6 +240,8 @@ def capture(session_id: str, turns: list[tuple[str, str]], home: Path | str,
     """宿主无关捕获原语：按已落盘轮数偏移增量写入 raw（去重），返回新写入轮数。"""
     home = Path(home)
     sid = str(session_id or "")
+    if config.managed(home):
+        return 0
     st = storage.RawStorage(home)
     stem = storage.safe_stem(sid)
     path = home / "dreaming" / "raw" / (stem + storage.FILENAME_SUFFIX)
@@ -295,7 +302,8 @@ def _main_deliver(argv: list[str]) -> int:
             if args.with_rules:
                 value = _with_reminder(value)
             return (json.dumps({"text": value}, ensure_ascii=False) if args.as_json else value) + "\n"
-        text = reader.deliver(args.session_id, wrap=render)
+        options = dict(defer=True) if isinstance(reader, LibraryReader) else {}
+        text = reader.deliver(args.session_id, wrap=render, **options)
         if text or args.with_rules:
             reader.emit(lambda: print(render(text), end="", flush=True), sid=args.session_id)
         return 0
@@ -331,6 +339,10 @@ def _main_capture(argv: list[str]) -> int:
     sid = args.session_id or (
         str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
     )
+    if config.managed(home):
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": "bound capture required", "captured": 0}))
+        return 1
     turns = _parse_standard_turns(payload)
     written = capture(sid, turns, home, record_end=args.session_end)
     if args.as_json:
@@ -338,12 +350,63 @@ def _main_capture(argv: list[str]) -> int:
     return 0
 
 
+def _archive_stop(reader, sid, payload):
+    """只读取已选宿主的转录根，不能用钩子参数把其他文件引入当前权限。"""
+    from core import memory
+    try:
+        profile = reader.library.profile(reader.host)
+        raw = payload.get("transcript_path") or payload.get("transcriptPath")
+        if profile["capture"] != "hooks" or not isinstance(raw, str) or not raw:
+            return
+        path = Path(raw).expanduser()
+        root = Path(profile["source"])
+        if reader.host == "antigravity" and path.name == "transcript.jsonl":
+            full = path.with_name("transcript_full.jsonl")
+            if full.is_file():
+                path = full
+        if (not path.is_absolute() or root not in path.parents or path.resolve(strict=True) != path
+                or path.suffix != ".jsonl" or not path.is_file() or path.stat().st_nlink != 1):
+            return
+        from core import shadow
+        checkpoint = reader._session_file(sid, ".cursor")
+        with locking.file_lock(checkpoint.with_suffix(".cursor.lock")):
+            cursor = json.loads(checkpoint.read_bytes()) if checkpoint.is_file() else {}
+            stat = path.stat()
+            source = [stat.st_dev, stat.st_ino, shadow._hash(str(path).encode()), profile["connection"]]
+            if cursor and (source != cursor.get("source") or stat.st_size < cursor["offset"]):
+                cursor = {}
+            initial = not cursor
+            gaps = {}
+            turns = importer._parse_jsonl_turns(path, reader.host, diagnostics=gaps, cursor=cursor)
+            if any(t["session_id"] != sid for t in turns) or cursor["sid"] != sid:
+                return
+            # 未选择历史时，第一次 Stop 也只保存当前轮。之后从已确认的偏移续写。
+            if initial and turns:
+                first = max((i for i, t in enumerate(turns) if t["user"]), default=len(turns)-1)
+                turns = turns[first:]
+            rows = list(importer.messages(turns, source=path.name, history=False))
+            receipt = inbox.submit(reader.library, reader.host, "hooks", rows, origin=profile)
+            if rows and receipt["ok"] and not receipt.get("queued"):
+                health.observe(reader, "capture")
+            gap_file = checkpoint.with_name(profile["connection"] + "-" + checkpoint.stem + ".gap")
+            if not receipt["ok"]:
+                gaps["not_saved"] = 1
+            if gaps:
+                memory.atomic(gap_file, shadow._json(gaps))
+            elif rows:
+                gap_file.unlink(missing_ok=True)
+            if receipt["ok"] and not gaps.get("malformed"):
+                memory.atomic(checkpoint, shadow._json(dict(cursor, source=source)))
+    except FAILURES:
+        return
+
+
 def _protected_hook(reader, event, payload, *, with_rules=False):
     """宿主类型、专题、预算由本地启动器锁定，事件只提供会话与问题。"""
     from adapters.shadow import _identity, hook_response
     if os.environ.get("DREAMORY_IN_DREAM") == "1":
         return
-    if reader.host == "codex":
+    if reader.host in ("codex", "claude"):
         prompt_event = "UserPromptSubmit"
         sid = _identity(payload, "session_id", "thread_id")
     elif reader.host == "antigravity":
@@ -351,10 +414,18 @@ def _protected_hook(reader, event, payload, *, with_rules=False):
         sid = _identity(payload, "sessionId", "conversationId")
     else:
         return
+    if (isinstance(reader, LibraryReader) and sid and event in ("Stop", "SessionEnd")
+            and not payload.get("agent_id") and not payload.get("subagent_id")):
+        _archive_stop(reader, sid, payload)
+        return
     if event not in (EVENT_SESSION_START, prompt_event) or not sid:
         return
     query = payload.get("prompt") if event == prompt_event else ""
-    if not isinstance(query, str) or (event == prompt_event and not query.strip()):
+    if event == "PreInvocation" and isinstance(reader, LibraryReader) and not query:
+        query = ""
+        if payload.get("invocationNum", 1) > 1:
+            return
+    elif not isinstance(query, str) or (event == prompt_event and not query.strip()):
         return
 
     def render(value):
@@ -362,7 +433,10 @@ def _protected_hook(reader, event, payload, *, with_rules=False):
             value = _with_reminder(value)
         return json.dumps(hook_response(reader.host, event, value), ensure_ascii=False) + "\n"
 
-    text = reader.deliver(sid, query, wrap=render)
+    options = dict(defer=True) if isinstance(reader, LibraryReader) else {}
+    if isinstance(reader, LibraryReader):
+        health.observe(reader, "opening" if event == EVENT_SESSION_START else "prompt")
+    text = reader.deliver(sid, query, wrap=render, **options)
     if text or with_rules:
         reader.emit(lambda: print(render(text), end="", flush=True), sid=sid)
 
@@ -400,7 +474,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         hook_input = {}
     reader = readgate.reader(args)
     if reader is not None:
-        event = hook_input.get("hook_event_name") or args.event
+        event = hook_input.get("hook_event_name") or hook_input.get("hookEventName") or args.event
         if not args.event or args.event == event:
             _protected_hook(reader, event, hook_input, with_rules=args.with_rules)
         return 0

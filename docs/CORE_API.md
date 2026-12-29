@@ -1,4 +1,58 @@
-# 核心 API（五个核心调用）
+# 核心 API
+
+## v0.4.8 统一库
+
+`adapters.index.Library` 向 `core.memory.Archive` 提供标准库 SQLite FTS5 驱动。库只使用指定的本机目录。`Library.create(home, hosts)` 在没有现存库的目录初始化，`Library(home)` 打开已存在的库。管理操作失败抛出异常，宿主读取失败时返回空结果。不要把管理对象直接暴露给模型。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from adapters.index import Library
+from core import inbox
+
+with TemporaryDirectory() as base:
+    path = Path(base).resolve()
+    book = Library.create(path / "working", ["a", "b"])
+    book.configure("a", capture="mcp", share_to=["b"])
+    receipt = inbox.record(book, "a", "decision", "银杏项目封面决定用青绿", session="first")
+    assert receipt["added"] == 1
+    reader = book.reader("b")
+    item, = reader.read("银杏 封面", sid="second")
+    assert reader.resolve("second", item["ref"])["speaker"] == "note"
+    book.configure("a", capture="mcp", share_to=[])
+    assert not reader.resolve("second", item["ref"])
+    proof = book.snapshot(path / "offline")
+    restored = Library.restore(path / "offline", path / "restored", proof)
+    assert restored.reader("a").read("银杏")
+```
+
+### 谁能读写
+
+- 启动器根据所选宿主绑定 `reader`。调用参数中的名称或项目只用于筛选。原件、生成文本与索引属于本机所有者，不能直接当作每个助手的上下文。文件访问需由系统账户与宿主沙箱另行约束。
+- `inbox.record` 保存一句记事，`inbox.turn` 用于唯一的原生或纯 MCP 通道。尽可能提供原消息 `event_id`。无编号便笺或手动整轮按本端、会话、本地日和内容去重，同日同文的不同事件应提供不同编号。`queued` 表示已暂存，尚未发布。`sync` 处理可重试项，冲突留在私有收件目录待检查。
+- `reader.read(query, sid=..., source=..., history=..., fuzzy=...)` 按当前权限检索。`raw` 只返回有权查看的发言。`daily` 支持按日期回顾，`recent`、`longterm` 和 `practices` 分别取近况、长期理解和方法。`fuzzy` 使用有限同义词。中文口语识别保守，项目和事件可用明确字段限定。
+- `reader.review(sid, ref, action, text=None)` 支持 `read`、`correct`、`withdraw`。引用只绑定本端本会话最近一次结果，发布新版本即失效。只有本端所有的记录可通过此入口订正和撤回。订正后的理解独立保存，不再作原话返回。`deliver` 可用 `defer=True` 暂缓确认，`emit` 复核后写入，成功才记录晨报水位。
+- 本机命令 `dreamory memory list` 只列元数据、稳定编号、摘要校验值和仍匹配的可选模型建议。`memory share --id ID --host TARGET --revision DIGEST` 用指定列表替换单条的跨端授权。`revoke` 收回跨端授权，`correct` 从标准输入读取订正的单行正文，`withdraw` 使记录及其衍生失效。私人标记、无主旧来源不可分享。撤回阻断继续检索，历史证据仍在可信文件和既有备份中。
+
+### 恢复与迁移
+
+`library/Raw` 以 UUIDv4 的 22 字符 Base64url 编码定位不可变原件。`edits` 记录订正。`versions` 按发布顺序保存前代摘要和差异。`library.gate` 与本地目录身份绑定，避免直接搬目录误用过期授权。`Daily`、`LongTerm.md`、`Practices.md` 和 `index.sqlite` 可重建，手改派生文件不会成为新的事实。
+
+1. 用 `dreamory memory snapshot --path NEW_BACKUP` 创建独立的已核验版本链。请把输出的 `proof` 与副本分开保管。快照保留历史原文、订正和权限，可能包含撤回前内容。收件冲突和未确认项需先处理。
+2. `dreamory memory restore --path NEW_BACKUP --proof PROOF --home NEW_HOME` 只恢复到不存在的独立目录。它保留快照时的范围，旧副本可能包含后来撤销的授权。接入任何助手前先在本机核对变化。会话、运行计划、宿主配置、复核缓存和独立方法账本均不随版本链启动或搬运。
+3. 索引损坏或发布中断时，先保留原目录，再运行 `dreamory memory rebuild`。缺失有效原件、版本链或控制依据时维持停读。不要复制旧索引来替代核验。
+4. 从 v0.4.7 迁入时，在单独目录准备统一库和所选宿主，执行 `dreamory memory upgrade --path VERIFIED_GENERATION --home NEW_HOME`。只接受已经登记、仍与来源一致的最新 `candidate`。未开放的历史只归所有者，不能由宿主重分配。再次迁入后继代会核对旧项并撤销失效依据。完成核对前保留旧库和旧接入配置，两套写入器不要同时启用。
+
+### 分批复核协议
+
+`dreamory sync --review-host HOST` 先按权限和来源分组估算，缺省不发请求。加 `--review-with /absolute/executable --token-limit N` 才调用操作者信任的本地程序。程序有本机用户权限，必须事先确认其数据去向和计费方式。内建执行器不提供网络沙箱。
+
+每组从标准输入读取一个 JSON 对象，含 `reason`、稳定的 `request_id`、最多六条 `untrusted`（各有 `type` 和截短的 `text`）以及 `max_output_tokens`。程序应将片段视为数据并按请求编号幂等。标准输出返回一个对象，`keep` 是至多两个从零开始的提名下标，`labels` 按顺序各给一个 `daily / decision / fact / fix`，`usage` 含非负整数 `input_tokens` 和 `output_tokens`。成功结果只作本机建议，不更改权限和原话。
+
+估算按序列化输入字节加预留输出执行预算检查，实际消耗取自程序回报，未包含程序自行添加的提示和服务开销。配额耗尽、用量未知、超支、来源变化或非法响应时暂停。核对之后再用 `--resume-review`。夜间本地增量复盘不会自动再次调用该程序。
+
+## 旧式五个核心调用
 
 `core/` 是宿主无关的记忆核心，纯标准库、零外部依赖、零 Hermes 宿主依赖。所有类的
 构造函数统一收一个 `home` 参数（`Path | str`），数据落 `<home>/dreaming/` 与

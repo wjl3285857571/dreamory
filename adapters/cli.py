@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint for dreamory v0.4.7 operations.
+"""Unified CLI entrypoint for dreamory v0.4.8 operations.
 
 Subcommands:
 - ``dreamory doctor [--hosts]`` — passive file and host checks
@@ -22,13 +22,15 @@ import json
 import sys
 from typing import Optional
 
-from adapters import health, readgate
+from adapters import health, readgate, connect
 from core import provenance, review
 from core import blindspot, briefing, config, diagnostics, evolution, importer, linker, migrate, retire, search
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
+    if config.managed(home):
+        return _emit(connect.doctor(home, hosts=args.hosts, runtime=args.runtime))
     report = diagnostics.doctor(home)
     if args.runtime or args.launch_label:
         try:
@@ -88,10 +90,14 @@ def _cmd_search(args: argparse.Namespace) -> int:
         path=args.path,
         sort=args.sort,
         include_retired=not args.no_retired,
-        fuzzy=args.fuzzy,
+        fuzzy=args.fuzzy, session_id=args.session_id, project=args.project, history=args.history,
     )
     if reader is not None:
-        return 0 if reader.emit(lambda: print(json.dumps(res, ensure_ascii=False), flush=True)) else 1
+        if reader.emit(lambda: print(json.dumps(res, ensure_ascii=False), flush=True)):
+            return 0
+        if isinstance(reader, connect.LibraryReader):
+            return _emit(dict(ok=False, error="unavailable", hits=0, results=[]))
+        return 1
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
 
@@ -105,6 +111,8 @@ def _cmd_revive(args: argparse.Namespace) -> int:
 
 def _cmd_import(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
+    if config.managed(home):
+        home = readgate.Library(home)
     if args.agent == "codex" and not args.source:
         res = importer.import_codex_sessions(None, home, dry_run=args.dry_run)
     elif args.agent == "claude" and not args.source:
@@ -169,6 +177,10 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 
 def _cmd_link(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
+    if config.managed(home):
+        if args.disable_native_memory or args.override_env or args.mode == "full":
+            return _emit(dict(ok=False, error="unsupported change in protected mode"))
+        return _emit(connect.discover(home) if args.dry_run else connect.setup(home, [args.agent]))
     res = linker.link_agent(
         home,
         args.agent,
@@ -183,6 +195,11 @@ def _cmd_link(args: argparse.Namespace) -> int:
 
 def _cmd_unlink(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
+    if config.managed(home):
+        try:
+            return _emit(connect.unlink(readgate.Library(home), args.agent, all_agents=args.all))
+        except connect.memory.FAILURES:
+            return _emit(dict(ok=False, error="unlink unavailable"))
     res = linker.unlink_agent(home, args.agent, all_agents=args.all)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
@@ -190,7 +207,7 @@ def _cmd_unlink(args: argparse.Namespace) -> int:
 
 def _cmd_discover(args: argparse.Namespace) -> int:
     home = config.resolve_home(args.home)
-    res = linker.discover_agents(home)
+    res = connect.discover(home)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
 
@@ -258,7 +275,7 @@ def _cmd_blindspot(args: argparse.Namespace) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="dreamory",
-        description="dreamory CLI (v0.4.7)",
+        description="dreamory CLI (v0.4.8)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -275,6 +292,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     from adapters import shadow_review, audit
     audit.register(sub)
     readgate.register(sub)
+    connect.register(sub)
     queue = sub.add_parser("shadow-review", help="只列影子代元数据；交互式复核另生成副本")
     queue.add_argument("generation")
     queue.add_argument("--max-bytes", type=int, help="限制生成复核副本后的总文件字节数")
@@ -307,7 +325,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_search = sub.add_parser("search", help="BM25 + 多维筛选只读检索（含冷库）")
     p_search.add_argument("query", help="检索关键词或自然语言")
     p_search.add_argument("--home", help="数据目录（缺省按 DREAMORY_HOME > ~/.dreamory）")
-    p_search.add_argument("--source", choices=["all", "synthesis", "raw", "turns", "retired"], default="all")
+    p_search.add_argument("--source", choices=["all", "synthesis", "raw", "turns", "retired",
+                                              "recent", "daily", "longterm", "practices", "journal"], default="all")
+    p_search.add_argument("--history", action="store_true")
+    p_search.add_argument("--project")
+    p_search.add_argument("--session-id")
     p_search.add_argument("--agent", help="按来源 Agent 筛选")
     p_search.add_argument("--path", help="按项目路径子串筛选")
     p_search.add_argument("--since", help="起始时间")
