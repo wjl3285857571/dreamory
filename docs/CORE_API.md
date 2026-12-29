@@ -33,6 +33,7 @@ with TemporaryDirectory() as base:
 - `inbox.record` 保存一句记事，`inbox.turn` 用于唯一的原生或纯 MCP 通道。尽可能提供原消息 `event_id`。无编号便笺或手动整轮按本端、会话、本地日和内容去重，同日同文的不同事件应提供不同编号。`queued` 表示已暂存，尚未发布。`sync` 处理可重试项，冲突留在私有收件目录待检查。
 - `reader.read(query, sid=..., source=..., history=..., fuzzy=...)` 按当前权限检索。`raw` 只返回有权查看的发言。`daily` 支持按日期回顾，`recent`、`longterm` 和 `practices` 分别取近况、长期理解和方法。`fuzzy` 使用有限同义词。中文口语识别保守，项目和事件可用明确字段限定。
 - `reader.review(sid, ref, action, text=None)` 支持 `read`、`correct`、`withdraw`。引用只绑定本端本会话最近一次结果，发布新版本即失效。只有本端所有的记录可通过此入口订正和撤回。订正后的理解独立保存，不再作原话返回。`deliver` 可用 `defer=True` 暂缓确认，`emit` 复核后写入，成功才记录晨报水位。
+- 统一库自动递送按包含协议外壳的 UTF-8 字节数计量。多条普通背景合计至多 512 字节，单个较长片段或整份晨报至多 1024 字节，显式传入的 `limit` 优先。晨报每节最多摘取 48 字并标记省略。预算装不下整份晨报时不确认送达，留待下次补送。宿主在首次预取就附带问题时，优先保留一条相关命中。
 - 本机命令 `dreamory memory list` 只列元数据、稳定编号、摘要校验值和仍匹配的可选模型建议。`memory share --id ID --host TARGET --revision DIGEST` 用指定列表替换单条的跨端授权。`revoke` 收回跨端授权，`correct` 从标准输入读取订正的单行正文，`withdraw` 使记录及其衍生失效。私人标记、无主旧来源不可分享。撤回阻断继续检索，历史证据仍在可信文件和既有备份中。
 
 ### 恢复与迁移
@@ -180,7 +181,7 @@ text = delivery.prefetch(query, session_id=sid, config=config)  # 本轮递送�
 该参数只能与 `candidate` 同用。旧库与副本的审核记录发生分叉时拒绝生成。版本、来源或前缀
 异常时保留停读，核实原件后才能继续。对外发送前用 `Reader.emit` 在锁内复验结果所属的授权。
 
-受保护的 Hook 和 MCP 记忆响应以 UTF-8 字节数保守限制完整序列化大小。默认上限 512 字节，
+旧版单宿主受保护的 Hook 和 MCP 记忆响应以 UTF-8 字节数保守限制完整序列化大小。默认上限 512 字节，
 含协议字段、转义与换行。过大条目整项略过。MCP 受保护检索用 `text` 和可选的 `title`，
 不重复传输相同的 `snippet` 和 `entry`。搜索响应超过预算时，先省去正文中已经逐字出现的标题，保留完整正文和归属。请求标识须为整数或字符串，其 JSON 转义后不超过 256 个 ASCII 字符。
 此限制与离线 `BoundSession` 可注入的分词计数器不同。

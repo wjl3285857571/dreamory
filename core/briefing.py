@@ -384,6 +384,9 @@ def morning_rows(library, db, host, now):
             continue
         part = next(shadow._passages(library.fetch(row)["text"]), "")
         if part:
+            # 晨报仅摘一句，给其他两节和宿主协议保留空间。原话仍由有权的查询取回。
+            if len(part) > 48:
+                part = part[:48] + "…"
             selected[label] = (row["id"], dict(section=label, text=part, agent=row["agent"],
                                                 speaker=row["speaker"]))
         if len(selected) == 3:

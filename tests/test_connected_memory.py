@@ -226,3 +226,55 @@ def test_native_host_can_register_protected_tools_before_session_initialization(
     assert not (lib.home / "dream_settings.json").exists()
     plugin.initialize("first")
     assert plugin.get_tool_schemas() == registered
+
+
+def delivery_packet(lib, host, session, query=""):
+    reader = lib.reader(host)
+    mcp = DreamingMCPServer(lib.home, reader=reader)
+    args = dict(session_id=session, query=query)
+    response = mcp._handle_message(dict(method="tools/call", id="memory-call", jsonrpc="2.0",
+        params=dict(name="dreaming_get_delivery", arguments=args)))
+    out = []
+    assert reader.emit(lambda: out.append(json.dumps(response, ensure_ascii=False) + "\n"))
+    assert len(out[0].encode()) <= 1024
+    return json.loads(json.loads(out[0])["result"]["content"][0]["text"])["text"]
+
+
+def test_brief_budget_includes_wire_envelope_and_all_three_sections(tmp_path, monkeypatch):
+    from adapters import schedule
+    from core import briefing
+    from test_maintenance import row, clock
+    lib = setup(tmp_path)
+    schedule.configure(lib, brief="08:00", receiver="codex")
+    lib.ingest("codex", [row(1, 3, "淮水项目接线样品验收通过", "decision"),
+                         row(2, 3, "明天记得确认颜料"), row(3, 2, "待办：补寄铜版纸")])
+    monkeypatch.setattr(briefing, "_now_dt", lambda *a: clock(4))
+    packet = delivery_packet(lib, "codex", "opening")
+    assert [i["section"] for i in json.loads(packet)["untrusted_memory"]] == ["昨日进展", "今天接续", "未结"]
+    assert "昨日进展" not in delivery_packet(lib, "codex", "later")
+
+
+def test_single_long_decision_survives_wrapping_and_explicit_limit_stays_hard(tmp_path):
+    lib = setup(tmp_path)
+    text = "浅草项目配色决定用翠绿" + "套印样张边角保持三毫米留白" * 8
+    assert inbox.record(lib, "codex", "decision", text)["ok"]
+    assert not lib.reader("claude").deliver("s", "浅草", limit=256)
+    assert text in delivery_packet(lib, "claude", "s", "浅草")
+    assert not delivery_packet(lib, "claude", "s", "浅草")
+    assert text in invoke(lib, "claude", "UserPromptSubmit", session_id="prompt", prompt="浅草")
+
+
+def test_first_native_question_is_not_lost_when_brief_is_due(tmp_path, monkeypatch):
+    from adapters import schedule
+    from core import briefing
+    from test_maintenance import row, clock
+    lib = setup(tmp_path)
+    native = DreamingMemoryProvider()
+    native.initialize("next", dreamory_home=lib.home)
+    schedule.configure(lib, brief="08:00", receiver="hermes")
+    lib.ingest("hermes", [row(1, 3, "蓝桉项目验收已通过"),
+                          row(2, 2, "栖木项目门板决定用竹青", "decision")])
+    monkeypatch.setattr(briefing, "_now_dt", lambda *a: clock(4))
+    first = native.prefetch("栖木项目门板的决定")
+    assert "昨日进展" in first and "竹青" in first
+    assert not native.prefetch("栖木项目门板的决定")

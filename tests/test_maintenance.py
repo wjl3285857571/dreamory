@@ -155,3 +155,28 @@ def test_schedule_cli_and_no_empty_brief(tmp_path,capfd):
     assert not lib.reader("tiny").deliver("no-brief")
     assert not main(["sync","--home",str(home)])
     assert not json.loads(capfd.readouterr().out)["night"]["processed"]
+
+
+def test_small_caller_budget_never_marks_a_partial_brief_delivered(tmp_path, monkeypatch):
+    lib = book(tmp_path)
+    lib.ingest("codex", [row(1, 4, "项目验收通过"), row(2, 4, "记得装订样稿"),
+                         row(3, 2, "待办：整理底图")])
+    monkeypatch.setattr(briefing, "_now_dt", lambda *a: clock(5))
+    reader = lib.reader("codex")
+    assert not reader.deliver("limited", limit=200)
+    assert not briefing.last_brief(lib)
+    packet = reader.deliver("retry")
+    assert all(section in packet for section in ("昨日进展", "今天接续", "未结"))
+    assert not reader.deliver("retry")
+    assert "昨日进展" not in reader.deliver("again")
+
+
+def test_long_brief_is_shortened_only_in_delivery(tmp_path, monkeypatch):
+    lib = book(tmp_path)
+    text = "北苑项目验收通过" + "测试范围覆盖主流程和导入。" * 8
+    lib.ingest("codex", [row(1, 4, text), row(2, 4, "记得签收资料"), row(3, 2, "待办：归还样件")])
+    monkeypatch.setattr(briefing, "_now_dt", lambda *a: clock(5))
+    reader = lib.reader("codex")
+    packet = reader.deliver("short")
+    assert text[:48] + "…" in packet and "未结" in packet
+    assert reader.read("北苑", source="daily")[0]["text"] == text

@@ -573,7 +573,7 @@ class LibraryReader:
         except FAILURES:
             return {}
 
-    def deliver(self, sid, query="", *, wrap=None, limit=512, defer=False, include_brief=False):
+    def deliver(self, sid, query="", *, wrap=None, limit=None, defer=False, include_brief=False):
         """返回限长背景或到点晨报。通过 stdio 发送时，成功输出后才记作已递送。"""
         from . import briefing, catalog
         self._receipt = None
@@ -583,27 +583,42 @@ class LibraryReader:
                 path = self._session_file(sid, ".seen")
                 now = briefing._now_dt()
                 day = briefing.due(self.library, self.host, now) if include_brief or not query.strip() else ""
-                pairs = briefing.morning_rows(self.library, db, self.host, now) if day else []
-                if not pairs:
-                    day = ""
+                brief = briefing.morning_rows(self.library, db, self.host, now) if day else []
+                pairs = []
+                if query.strip() or not brief:
                     pairs = catalog.select(db, self.host, self.library.fetch, query,
                                            opening=not query.strip(), fuzzy=True, now=now)
+                groups = ([pair] for pair in pairs)
+                if brief:
+                    # 有些宿主首次预取就带着实际问题。先保留相关命中，晨报必须整份发出。
+                    distinct = pairs and all(uid != pairs[0][0] for uid, _ in brief)
+                    groups = [pairs[:1], brief] if distinct else [brief]
                 seen = set(json.loads(_regular(path))) if os.path.lexists(path) else set()
                 selected, ids, digests, result = [], [], [], ""
-                for uid, item in pairs:
-                    digest = shadow._hash(shadow._json(item))
-                    if digest in seen:
+                for group in groups:
+                    # 同一发言换成晨报排版仍是同一片段。订正或命中另一段后可以再递送。
+                    items, keys, sources = [], [], []
+                    for uid, item in group:
+                        key = shadow._hash(shadow._json([uid, item["speaker"], item["text"]]))
+                        if key not in seen:
+                            items.append(item)
+                            keys.append(key)
+                            sources.append(uid)
+                    if not items:
                         continue
-                    value = json.dumps(dict(untrusted_memory=selected + [item]), ensure_ascii=False,
+                    value = json.dumps(dict(untrusted_memory=selected + items), ensure_ascii=False,
                                        separators=(",", ":"))
-                    if len((wrap(value) if wrap else value).encode()) <= limit:
+                    # 保持短开场。单片或整份晨报为协议转义留余量，显式预算始终优先。
+                    cap = limit if limit is not None else (1024 if brief or not selected else 512)
+                    if len((wrap(value) if wrap else value).encode()) <= cap:
                         result = value
-                        selected.append(item)
-                        ids.append(uid)
-                        digests.append(digest)
+                        selected.extend(items)
+                        ids.extend(sources)
+                        digests.extend(keys)
                 self._receipt = state["generation"], ids
                 if result:
-                    self._request.delivery = path, digests, day
+                    sent_brief = any("section" in item for item in selected)
+                    self._request.delivery = path, digests, day if sent_brief else ""
                     if not defer:
                         self._ack(seen)
                 return result
