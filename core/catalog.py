@@ -31,11 +31,14 @@ KINDS = ("raw", "daily", "decision", "fact", "fix", "summary", "practice")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _COMPLETION = re.compile(r"已完成|通过测试|测试通过|待测试|修复|待验收|待发布")
 _PROJECT = re.compile(r"(?:[\w-]{2,32}\s*项目|项目[：:「《]|开发|部署|版本|代码|验收|测试|发布|接口)", re.I)
-_SPOKEN = re.compile(r"^(?:请问|请|帮我|这次|需要|我想|查询|查一下|回顾一下|复核一下|复核|关于|想知道|告诉我|我当时|我说过|我们|现在|目前|最近|昨天|今天|之前|以前|过去|原话|当时|最新的?)+")
+_SPOKEN = re.compile(
+    r"^(?:请问|请|(?:能不能|能|可以|麻烦)?帮(?:我|忙)|这次|需要|我想(?:知道)?|查询|查查|查一下|"
+    r"(?:回忆|回顾|复核)一下|复核|关于|想知道|告诉我|我当时|我说过|我们|现在|目前|最近|昨天|"
+    r"今天|之前|以前|过去|原话|当时|最新的?)+")
 _HISTORY = re.compile(r"当时|过去|原定|以前|旧版|历史|之前|曾经|\bhistory\b", re.I)
 _QUOTE = re.compile(r"原话|原文|怎么说|谁说|逐字|原句|\bverbatim\b", re.I)
-_OPEN = re.compile(r"(?:我还?|我们还?|还有?|有什么|有哪些|什么|哪些|的|列出|看看)*"
-                   r"(?:待办|未结|没做完|没完成|未完成|没办完|没解决|尚未解决)"
+_OPEN = re.compile(r"(?:我们|我|还|有|什么|哪些|啥|的|列出|看看){0,10}"
+                   r"(?:事(?:情|项)?|任务)?(?:待办|待处理|未结|没(?:有)?做完|没(?:有)?完成|未完成|没办完|没解决|尚未解决)"
                    r"(?:的|任务|事(?:项|情)?|清单|有哪些|还有哪些|有什么|呢|吗|[？?。 ])*")
 _ALIASES = (("发布", "上线", "发版"), ("撤销", "取消"), ("截止", "期限"),
             ("导出", "输出"), ("核对", "复核"), ("回退", "回滚"), ("未完成", "待办", "没做完"))
@@ -249,7 +252,7 @@ def _variants(query):
 
 
 def _candidates(db, host, words, source, agent, since, until, project, history, opening, today,
-                *, open_only=False, raw_only=False, speaker=""):
+                *, open_only=False, raw_only=False, speaker="", decision_only=False):
     # 搜索语法只由分词器生成，所有运行时值绑定；不在未获准集合上做 BM25。
     clauses = ["a.host=?", "NOT m.withdrawn", "(m.until_day='' OR m.until_day>=?)"]
     args = [host, today]
@@ -258,6 +261,8 @@ def _candidates(db, host, words, source, agent, since, until, project, history, 
         args.extend([today, today])
     if open_only:
         clauses.append("m.state='open'")
+    if decision_only:
+        clauses.append("(m.choice OR m.kind IN ('decision','summary') OR a.basis='channel')")
     if speaker:
         clauses.append("m.speaker=?")
         args.append(speaker)
@@ -324,6 +329,8 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     """先以日期、权限、状态、来源和词项缩小候选，最后读选中原件并复核。"""
     now = now or dt.datetime.now().astimezone()
     today = now.date().isoformat()
+    if len(query) > 4096:
+        return []
     history = history or bool(_HISTORY.search(query)) or source == "daily"
     raw = bool(_QUOTE.search(query))
     speaker = ""
@@ -349,10 +356,17 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     if since and not timestamp(since)[0] or until and not timestamp(until)[0]:
         return []
     focus = _focus(query)
+    # 问已经拍板的决定，关键词形可能从“决定用”变成“改用”。不让助手回执替代结论。
+    decision_only = not raw and "项目" in focus and (
+        focus.endswith("决定") or bool(re.search(r"怎么定的?[呢吗？?。！!]*$", query.strip())))
+    if decision_only:
+        focus = re.sub(r"的?(?:最新|最后|当前)?决定$|(?:最后|最终|现在)$", "", focus).rstrip("，, ")
     open_only = bool(_OPEN.fullmatch(focus))
     if open_only:
         focus = ""
     elif raw:
+        if speaker:
+            focus = re.sub(r"^(?:说过?|提到过?|提过|讲过?)的?", "", focus)
         focus = re.sub(r"(?:的?(?:原文|原话|原句|怎么说的?))+$", "", focus).strip() or focus
     name = re.match(r"^([a-zA-Z0-9_-]{2,64}|[一-鿿]{2,12})\s*项目", focus)
     variants = list(_variants(focus)) if fuzzy else [focus]
@@ -366,7 +380,7 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     scope = "daily" if not words and (after or before) and source in (None, "all") else source
     candidates = _candidates(db, host, words, scope, agent, since if not after else "", until if not before else "",
                              project and project.casefold(), history, opening, today,
-                             open_only=open_only, raw_only=raw, speaker=speaker)
+                             open_only=open_only, raw_only=raw, speaker=speaker, decision_only=decision_only)
     for row in candidates:
         uid = row["id"]
         if (after or before) and (len(row["moment"]) <= 10 or

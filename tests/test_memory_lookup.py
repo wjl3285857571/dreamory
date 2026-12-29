@@ -127,3 +127,45 @@ def test_provenance_explicit_quote_filter_and_latest_question(tmp_path):
     item, = r.read("我关于山城项目样章的原话是什么？", fuzzy=True)
     assert "楷书" in item["text"] and item["speaker"] == "user"
     assert not r.read("山城项目的包装最新决定是什么？", fuzzy=True)
+
+
+def test_joint_conversational_decision_intent_ignores_confirmation_reply(tmp_path):
+    lib = Library.create(tmp_path / "local", ["first"])
+    lib.ingest("first", [dict(note(text, str(i), day), kind="raw", speaker=speaker)
+        for i, (speaker, day, text) in enumerate([
+            ("user", "2025-04-01", "雪岭项目护套决定用黄铜"),
+            ("assistant", "2025-04-01", "雪岭项目护套的纹路已登记。"),
+            ("user", "2025-04-02", "雪岭项目护套改用白银"),
+            ("user", "2025-04-02", "雪岭项目夹扣决定用不锈钢")])])
+    r = lib.reader("first")
+    for q in ("雪岭项目护套的最新决定", "帮忙回忆一下雪岭项目护套的决定"):
+        hit, = r.read(q, fuzzy=True)
+        assert hit["text"] == "雪岭项目护套改用白银"
+    assert r.read("雪岭项目护套的纹路", source="raw")[0]["speaker"] == "assistant"
+
+
+def test_joint_incomplete_action_without_task_keyword(tmp_path):
+    lib = Library.create(tmp_path / "local", ["first"])
+    lib.ingest("first", [note("还得打印名片", "1", "2025-01-05"),
+                         note("已取消：清洗杯子", "2", "2025-01-01")])
+    hit, = lib.reader("first").read("我还有哪些事情没有做完？", fuzzy=True)
+    assert hit["state"] == "open" and "打印" in hit["text"]
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("能帮我查查雪松项目的杯套吗？", {"1", "2"}),
+    ("我之前说的雪松项目杯套原句", {"1"}),
+    ("助手之前提到尺寸的原话", {"2"}),
+    ("雪松项目的杯套最后怎么定的？", {"1"}),
+    ("还有啥待处理的事？", {"3"}),
+    ("请帮我看看还有哪些待处理的任务", {"3"}),
+])
+def test_joint_quoted_speakers_and_pending_questions(tmp_path, query, expected):
+    lib = Library.create(tmp_path / "local", ["first"])
+    samples = {"1": ("user", "雪松项目杯套决定用亚麻"),
+               "2": ("assistant", "雪松项目杯套的尺寸记好了。"),
+               "3": ("user", "回头记得检查画板")}
+    lib.ingest("first", [dict(note(text, key), kind="raw", speaker=speaker)
+                         for key, (speaker, text) in samples.items()])
+    hits = lib.reader("first").read(query, fuzzy=True)
+    assert {(i["speaker"], i["text"]) for i in hits} == {samples[key] for key in expected}
