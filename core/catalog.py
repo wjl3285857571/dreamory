@@ -427,10 +427,12 @@ def select(db, host, fetch, query, *, source=None, agent=None, project=None, sin
     if not words:
         hits = [(uid, title, next(shadow._passages(body), "")) for uid, title, body in material]
     else:
-        hits = [hit for q in variants for hit in shadow._rank(q, material)]
+        # 旧排序器把键作为最后的同分依据。使用已按时间和来源排列的序号，避免随机 UUID 决定先后。
+        documents = [(i, title, body) for i, (_, title, body) in enumerate(material)]
+        ranked = [hit for q in variants for hit in shadow._rank(q, documents)]
         if sort == "newest":
-            order = {uid: i for i, uid in enumerate(rows)}
-            hits.sort(key=lambda item: order[item[0]])
+            ranked.sort(key=lambda item: item[0])
+        hits = ((material[i][0], title, part) for i, title, part in ranked)
     results, seen, groups = [], set(), set()
     # 单个数字被旧分词器过滤；它仍可能是门牌等关键区别，不能命中邻项。
     numbers = set(re.findall(r"(?<![a-zA-Z0-9])\d+(?![a-zA-Z0-9])", focus))

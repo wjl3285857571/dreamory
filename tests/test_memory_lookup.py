@@ -191,3 +191,20 @@ def test_spoken_prefix_belongs_to_a_short_verbatim_statement(tmp_path, literal):
     hit, = reader.read("我说的" + literal + "原话", **options)
     assert hit["text"] == literal and hit["speaker"] == "user"
     assert {r["speaker"] for r in reader.read(literal, **options)} == {"user", "assistant"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_equal_relevance_uses_evidence_order_not_random_filenames(tmp_path, monkeypatch, reverse):
+    from core import memory
+    lib = Library.create(tmp_path / "local", ["writer"])
+    words = "露台的木槿开花了"
+    ids = iter(sorted([memory.new_id(), memory.new_id()], reverse=reverse))
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "new_id", lambda: next(ids))
+        lib.ingest("writer", [dict(note(words, day, day), kind="raw", speaker="user")
+                              for day in ("2026-07-06", "2026-07-07")])
+    for rebuild in (False, True):
+        if rebuild:
+            lib.rebuild()
+        hits = lib.reader("writer").read(words, source="raw", history=True)
+        assert [r["ts"] for r in hits] == ["2026-07-07", "2026-07-06"]
